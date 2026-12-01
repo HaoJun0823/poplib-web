@@ -82,3 +82,7 @@ See [architecture](docs/architecture.md), [API inventory](docs/api-inventory.md)
 
 This product includes portions of the PopCap Games Framework, © 2005-2009 PopCap Games, Inc.
 All rights reserved. (http://popcapframework.sourceforge.net/).
+
+## Reference backend
+
+An optional `CanvasReferenceRenderer` is provided for offline browser inspection. PixiJS remains the primary renderer. See [reference renderer](docs/reference-renderer.md) for limitations.

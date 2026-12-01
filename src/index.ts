@@ -12,3 +12,4 @@ export * from './resources/manager.js';
 export * from './resources/browser.js';
 export * from './controls.js';
 export * from './resources/sound.js';
+export * from './canvas-reference.js';

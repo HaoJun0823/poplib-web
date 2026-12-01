@@ -19,3 +19,6 @@ M2 resource core implemented and verified against the supplied example files. Re
 
 ## v0.3.0
 Verified original game asset definitions with winfish-web. Classic title and selector integration uses new bitmap controls and AU SFX support. Continue classic fidelity before modern UI; full modal/keyboard, profile/save, Board, sound instances and module music remain open.
+
+## v0.3.1
+Added opt-in Canvas2D reference renderer and generalized browser image loader. Pixi remains the primary backend. The game repo's first-tank widget-input audit passed on real resource metadata. Browser testing remains blocked.

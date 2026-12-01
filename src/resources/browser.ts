@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {assetPath} from './manifest.js';
 import {ImageLoader,type AssetSource,type Pixels} from './pixels.js';
-import {PixiRenderer} from '../pixi.js';
+import type {Image} from '../image.js';
 /** Browser-local directory; no upload, network, or persistent storage. */
 export class DirectoryAssetSource implements AssetSource{
   private files=new Map<string,File>();
@@ -40,7 +40,11 @@ export class DirectoryAssetSource implements AssetSource{
   }
 }
 /** Converts RGBA to a renderer-owned texture via browser Canvas. */
-export function createBrowserImageLoader(source:AssetSource,renderer:PixiRenderer):ImageLoader{
+export interface BrowserImageRenderer{
+  fromCanvas(canvas:HTMLCanvasElement):Image;
+  releaseImage(image:Image):void;
+}
+export function createBrowserImageLoader(source:AssetSource,renderer:BrowserImageRenderer):ImageLoader{
   return new ImageLoader(source,(p,path,nearest)=>{
     const canvas=document.createElement('canvas');canvas.width=p.width;canvas.height=p.height;
     const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas 2D unavailable');
