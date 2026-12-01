@@ -10,6 +10,11 @@
 - **PopCap origin:** portions of the PopCap Games Framework © 2005-2009 PopCap Games,
   Inc. remain under the PopCap Games Framework License v1.1 (`LICENSE.popcap`,
   `NOTICE`).
+- **Bundled decoder:** `assets/libopenmpt/` contains the official precompiled
+  libopenmpt 0.8.10 WebAssembly runtime (BSD-3-Clause, with minimp3 / miniz /
+  stb_vorbis notices in `LICENSES/libopenmpt/`). It powers `OpenmptMusicPlayer`
+  and replaces the BASS-based MO3 playback of the original native framework.
+  It is a new dependency, not part of upstream teampopwork/PopLib.
 - **License:** AGPL-3.0-only for newly authored port code (`LICENSE`); full scope
   in `LICENSES/README.md`. No original game assets are included.
 

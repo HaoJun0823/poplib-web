@@ -10,6 +10,15 @@ Retain applicable copyright and attribution notices in source and binary
 distribution. The upstream third-party inventory is preserved in ../NOTICE
 for provenance; it does not mean every listed native library is shipped here.
 
+## Bundled libopenmpt WebAssembly runtime
+
+`../assets/libopenmpt/` contains the official precompiled libopenmpt 0.8.10
+WebAssembly build (https://lib.openmpt.org/libopenmpt/download/). It is licensed
+under BSD-3-Clause (see `libopenmpt/license.txt`) and includes minimp3, miniz and
+stb_vorbis, whose notices are preserved in `libopenmpt/`. This runtime decodes
+MO3 modules in the browser for `OpenmptMusicPlayer`; it is a new dependency and
+was not part of upstream teampopwork/PopLib or the PopCap framework.
+
 This is an unofficial preservation and educational project, not affiliated
 with PopCap or Team PopWork. The project is intended for non-profit community
 maintenance, but this intent does not impose a noncommercial restriction on
