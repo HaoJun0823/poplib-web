@@ -41,6 +41,9 @@ export class ResourceManager{
   private loadedGroups=new Set<string>();
   private images=new Set<Image>();
   private busy=false;private disposed=false;private error='';
+  private fontDecorator?: (id:string,font:Font)=>Font;
+  private decorated=new WeakMap<Font,Font>();
+  SetFontDecorator(decorator?: (id:string,font:Font)=>Font){this.idle();this.fontDecorator=decorator;this.decorated=new WeakMap();}
   constructor(public readonly imageLoader:ImageLoader,private readonly soundLoader?:SoundLoader){}
   private idle():void{if(this.disposed)throw new Error('ResourceManager disposed');if(this.busy)throw new Error('ResourceManager busy');}
   ParseResources(xml:string):boolean{
@@ -68,7 +71,7 @@ export class ResourceManager{
   GetNumResources(group:string):number{return this.GetResources(group).filter(r=>r.path!=='!program').length;}
   IsGroupLoaded(group:string):boolean{return this.loadedGroups.has(group);}
   GetImage(id:string):Image|null{return this.loaded.get(key('Image',id)) as Image??null;}
-  GetFont(id:string):Font|null{return this.loaded.get(key('Font',id)) as Font??null;}
+  GetFont(id:string):Font|null{const font=this.loaded.get(key('Font',id)) as Font|undefined;if(!font)return null;if(!this.fontDecorator)return font;let f=this.decorated.get(font);if(!f){f=this.fontDecorator(id,font);this.decorated.set(font,f);}return f;}
   GetSound(id:string):number{return this.loaded.get(key('Sound',id)) as number??-1;}
   GetImageThrow(id:string):Image{const v=this.GetImage(id);if(!v)throw new Error('Image not loaded: '+id);return v;}
   GetFontThrow(id:string):Font{const v=this.GetFont(id);if(!v)throw new Error('Font not loaded: '+id);return v;}
@@ -96,7 +99,7 @@ export class ResourceManager{
       image.mAnimInfo=info;this.images.add(image);value=image;
     }else if(spec.kind==='Font'){
       if(a.tags?.trim())throw new Error('ImageFont layer tags are not implemented');
-      if(spec.path.startsWith('!ref:'))value=this.GetFontThrow(spec.path.slice(5)).Duplicate();
+      if(spec.path.startsWith('!ref:')){const base=this.loaded.get(key('Font',spec.path.slice(5))) as Font|undefined;if(!base)throw Error('Referenced font not loaded');value=base.Duplicate();}
       else{
         if(spec.path.startsWith('!'))throw new Error('Unsupported special font: '+spec.path);
         const text=await this.imageLoader.source.readText(spec.path);

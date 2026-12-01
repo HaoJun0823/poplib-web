@@ -15,3 +15,4 @@ export * from './resources/sound.js';
 export * from './canvas-reference.js';
 export * from './resources/web-audio.js';
 export * from './resources/music.js';
+export * from './unicode-font.js';

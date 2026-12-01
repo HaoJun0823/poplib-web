@@ -105,3 +105,17 @@ fixed-step backlog for host focus/visibility changes.
 
 The new unit tests use injected audio doubles; actual audible
 browser acceptance remains pending.
+
+
+## Unicode font fallback (v0.5.0)
+
+`UnicodeFallbackFont` decorates an existing Font with a supplied
+`UnicodeGlyphProvider`, preserving whole Latin runs and native
+metrics. `BrowserGlyphCache` rasterizes non-ASCII characters using
+local system fonts into renderer-owned textures, reusing glyphs
+by character, size and outline. It works with both browser
+renderers. Use `ResourceManager.SetFontDecorator` to opt in;
+call the cache's `Dispose` after stopping drawing and before
+destroying the renderer. No font data is bundled. The supplied
+tests use injected providers/Canvas doubles; real browser
+system-font and GPU acceptance remains separate.
