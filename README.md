@@ -60,8 +60,11 @@ To publish later after a license audit, add your own `origin` and push `main`.
   traversal, basic input and the fixed-step loop.
 - The Pixi adapter has a mock-object test, **not** a real GPU/browser integration test.
   The build environment has no cached Pixi dependency; install it locally before running the demo.
-- Per-draw nearest/linear sampling, advanced clipping precision, native ImageFont descriptor parsing, MemoryImage,
-  resource parsing, audio, modal focus, keyboard, saving and full API parity are pending.
+- ResourceManager now parses original-style manifests, loads images, merges alpha masks,
+  and reads the single-layer ImageFont descriptor dialect. See docs/resources.md.
+- Multi-layer fonts, scaling/tag selection, TGA/JPEG2000 decoding, audio playback,
+  MemoryImage, modal focus, keyboard, saving, and full API parity are pending.
+- Per-draw nearest/linear sampling and advanced clipping precision still require fidelity tests.
 - Rotation follows the supplied SDL backend's degree convention. Older SexyAppFramework
   call sites may need a radians-to-degrees compatibility shim. Verify against WinFish.
 - Command batches are rebuilt each frame; optimize pooling/caching before heavy games.

@@ -5,3 +5,8 @@ export * from './widgets.js';
 export * from './app.js';
 export * from './pixi.js';
 export * from './font.js';
+export * from './resources/manifest.js';
+export * from './resources/pixels.js';
+export * from './resources/imagefont.js';
+export * from './resources/manager.js';
+export * from './resources/browser.js';

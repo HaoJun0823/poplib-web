@@ -28,3 +28,7 @@
 - DrawImageBox：原版平铺九宫格，支持源子矩形重载。
 - Font / AtlasFont：单层图集字形、基线与 kerning；GetFont / SetFont / DrawString / StringWidth / WriteString。
 - 原版 ImageFont 描述文件、多图层效果和真实资源尚未验证。
+
+## v0.2.0
+- ResourceManifest, ResourceManager, ImageLoader, alpha masks and grid, single-layer ImageFont descriptor reader, DirectoryAssetSource.
+- See resources.md for supported syntax, native flags and browser fidelity limits.

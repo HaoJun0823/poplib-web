@@ -33,13 +33,15 @@ export interface AtlasFontOptions {
   ascentPadding?:number;
   lineSpacingOffset?:number;
   missingAdvance?:number;
+  spacing?:number;
+  fallbackGlyph?:string|null;
   /** Map previous glyph -> map next glyph -> signed adjustment. */
   kerning?:ReadonlyMap<string,ReadonlyMap<string,number>>;
 }
 /** Single-layer atlas font. This is NOT yet the native ImageFont descriptor parser. */
 export class AtlasFont extends Font {
-  private readonly glyphs:ReadonlyMap<string,Glyph>;
-  private readonly options:AtlasFontOptions;
+  protected readonly glyphs:ReadonlyMap<string,Glyph>;
+  protected readonly options:AtlasFontOptions;
   constructor(public readonly image:Image,glyphs:ReadonlyMap<string,Glyph>,options:AtlasFontOptions){
     super();
     this.glyphs=new Map([...glyphs].map(([ch,g])=>[ch,{...g,rect:g.rect.clone()}]));
@@ -47,9 +49,9 @@ export class AtlasFont extends Font {
     this.mAscent=options.ascent;this.mHeight=options.height;
     this.mAscentPadding=options.ascentPadding??0;this.mLineSpacingOffset=options.lineSpacingOffset??0;
   }
-  private glyph(ch:string):Glyph|undefined{return this.glyphs.get(ch)??this.glyphs.get('?');}
+  private glyph(ch:string):Glyph|undefined{return this.glyphs.get(ch)??(this.options.fallbackGlyph===null?undefined:this.glyphs.get(this.options.fallbackGlyph??'?'));}
   override CharWidth(ch:string):number{return this.glyph(ch)?.advance??this.options.missingAdvance??0;}
-  private kern(ch:string,prev:string):number{return this.options.kerning?.get(prev)?.get(ch)??0;}
+  private kern(ch:string,prev:string):number{return prev?(this.options.spacing??0)+(this.options.kerning?.get(prev)?.get(ch)??0):0;}
   override CharWidthKern(ch:string,prev:string):number{return this.CharWidth(ch)+this.kern(ch,prev);}
   override StringWidth(text:string):number{
     let width=0,prev='';

@@ -101,6 +101,14 @@ export class PixiRenderer implements Renderer {
     }
     this.app.render();
   }
+  /** Release a resource-owned texture after the consumer stops drawing it. */
+  releaseImage(image:Image):void{
+    const texture=image.source as any;
+    if(!texture)return;
+    const cache=this.frames.get(texture);
+    if(cache){for(const frame of cache.values())frame.destroy(false);this.frames.delete(texture);}
+    texture.destroy(true);image.source=undefined;
+  }
   destroy():void{
     if(this.disposed)return;this.disposed=true;this.clear();
     for(const cache of this.frames.values())for(const t of cache.values())t.destroy(false);

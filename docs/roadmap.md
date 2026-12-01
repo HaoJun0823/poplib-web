@@ -13,3 +13,6 @@
 ## 2026-12 开发记录
 WinFish 源码已到手。按 g/g1/g2 接收者扫描，先补字体与 DrawImageBox。
 v0.1.1 不代表原计划中完整资源导入的 v0.2.0 已完成。
+
+## v0.2.0
+M2 resource core implemented and verified against the supplied example files. Real WinFish assets, browser GPU integration, full ImageFont layering and audio adapters remain open. Next: UI controls and remaining resource fidelity gaps.
