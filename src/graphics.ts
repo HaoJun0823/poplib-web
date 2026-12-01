@@ -1,5 +1,6 @@
 import {Color,Rect} from './math.js';
 import {Image} from './image.js';
+import type {Font} from './font.js';
 export enum DrawMode { Normal, Additive }
 export interface DrawState {clip:Rect;color:Color;mode:DrawMode;linear:boolean;nearest:boolean;}
 export type DrawCommand =
@@ -16,6 +17,7 @@ export class Graphics {
   static readonly DRAWMODE_ADDITIVE=DrawMode.Additive;
   mTransX=0;mTransY=0;mScaleX=1;mScaleY=1;mScaleOrigX=0;mScaleOrigY=0;
   mClipRect:Rect;mColor=Color.Black;mDrawMode=DrawMode.Normal;
+  mFont:Font|null=null;mWriteColoredString=true;
   mColorizeImages=false;mFastStretch=false;mLinearBlend=false;
   private stack:ReturnType<Graphics['snapshot']>[]=[];
   constructor(public readonly width:number,public readonly height:number,
@@ -24,7 +26,8 @@ export class Graphics {
     mTransX:this.mTransX,mTransY:this.mTransY,mScaleX:this.mScaleX,mScaleY:this.mScaleY,
     mScaleOrigX:this.mScaleOrigX,mScaleOrigY:this.mScaleOrigY,mClipRect:this.mClipRect.clone(),
     mColor:this.mColor.clone(),mDrawMode:this.mDrawMode,mColorizeImages:this.mColorizeImages,
-    mFastStretch:this.mFastStretch,mLinearBlend:this.mLinearBlend
+    mFastStretch:this.mFastStretch,mLinearBlend:this.mLinearBlend,
+    mFont:this.mFont,mWriteColoredString:this.mWriteColoredString
   };}
   private state(color=this.mColor):DrawState{return {clip:this.mClipRect.clone(),
     color:color.clone(),mode:this.mDrawMode,linear:this.mLinearBlend,nearest:this.mFastStretch};}
@@ -125,6 +128,75 @@ export class Graphics {
     const s=i.GetCelRect(col,r);
     if(x instanceof Rect)this.DrawImage(i,x,s);else this.DrawImage(i,x,y,s);
   }
+
+// PopLib/SexyAppFramework tiles the edge and center regions rather than
+// stretching them. Preserve its draw order and use local clip copies.
+DrawImageBox(dest:Rect,image:Image):void;
+DrawImageBox(src:Rect,dest:Rect,image:Image):void;
+DrawImageBox(a:Rect,b:Rect|Image,c?:Image):void{
+  const image=(c??b) as Image;
+  const src=c?a:new Rect(0,0,image.mWidth,image.mHeight),dest=(c?b:a) as Rect;
+  if(src.mWidth<=0||src.mHeight<=0||dest.mWidth<=0||dest.mHeight<=0)return;
+  const cw=Math.trunc(src.mWidth/3),ch=Math.trunc(src.mHeight/3);
+  const mw=src.mWidth-2*cw,mh=src.mHeight-2*ch;
+  const sx=src.mX,sy=src.mY,x=dest.mX,y=dest.mY,w=dest.mWidth,h=dest.mHeight;
+  this.DrawImage(image,x,y,new Rect(sx,sy,cw,ch));
+  this.DrawImage(image,x+w-cw,y,new Rect(sx+cw+mw,sy,cw,ch));
+  this.DrawImage(image,x,y+h-ch,new Rect(sx,sy+ch+mh,cw,ch));
+  this.DrawImage(image,x+w-cw,y+h-ch,new Rect(sx+cw+mw,sy+ch+mh,cw,ch));
+  const vert=this.Create();vert.ClipRect(x+cw,y,Math.max(0,w-2*cw),h);
+  for(let dx=0;dx<w-2*cw;dx+=mw){
+    vert.DrawImage(image,x+cw+dx,y,new Rect(sx+cw,sy,mw,ch));
+    vert.DrawImage(image,x+cw+dx,y+h-ch,new Rect(sx+cw,sy+ch+mh,mw,ch));
+  }
+  const horz=this.Create();horz.ClipRect(x,y+ch,w,Math.max(0,h-2*ch));
+  for(let dy=0;dy<h-2*ch;dy+=mh){
+    horz.DrawImage(image,x,y+ch+dy,new Rect(sx,sy+ch,cw,mh));
+    horz.DrawImage(image,x+w-cw,y+ch+dy,new Rect(sx+cw+mw,sy+ch,cw,mh));
+  }
+  const mid=this.Create();mid.ClipRect(x+cw,y+ch,Math.max(0,w-2*cw),Math.max(0,h-2*ch));
+  for(let dx=0;dx<w-2*cw;dx+=mw)for(let dy=0;dy<h-2*ch;dy+=mh)
+    mid.DrawImage(image,x+cw+dx,y+ch+dy,new Rect(sx+cw,sy+ch,mw,mh));
+}
+SetFont(font:Font|null):void{this.mFont=font;}
+GetFont():Font|null{return this.mFont;}
+StringWidth(text:string):number{return this.mFont?.StringWidth(text)??0;}
+DrawString(text:string,x:number,y:number):void{
+  this.mFont?.DrawString(this,x,y,text,this.mColor.clone(),this.mClipRect.clone());
+}
+// Match common legacy WriteString behavior: center=0, right=1, left=-1.
+// Supports ^^, ^rrggbb^, ^oldclr^, and measurement without drawing.
+WriteString(text:string,x:number,y:number,width=-1,justification=0,drawString=true,
+  offset=0,length=-1,oldColor=-1):number{
+  const font=this.mFont;if(!font)return 0;
+  const input=text.slice(Math.max(0,offset),length<0?undefined:Math.max(0,offset)+length);
+  const original=oldColor===-1?this.mColor.rgb:oldColor&0xffffff;
+  const runs:{text:string;color:number}[]=[];
+  let color=this.mColor.rgb,buffer='';
+  for(let i=0;i<input.length;i++){
+    if(input[i]!=='^'||!this.mWriteColoredString){buffer+=input[i];continue;}
+    if(input[i+1]==='^'){buffer+='^';i++;continue;}
+    if(i+7>=input.length)break;
+    const tag=input.slice(i+1,i+7);
+    runs.push({text:buffer,color});buffer='';
+    color=tag==='oldclr'?original:parseInt(tag.replace(/[^0-9a-f]/gi,'0'),16);
+    i+=7;
+  }
+  runs.push({text:buffer,color});
+  const total=runs.reduce((n,r)=>n+font.StringWidth(r.text),0);
+  if(drawString){
+    if(justification===0)x+=Math.trunc((width-total)/2);
+    else if(justification===1)x+=width-total;
+    for(const run of runs){
+      this.SetColor(new Color(run.color,this.mColor.mAlpha));
+      this.DrawString(run.text,x,y);x+=font.StringWidth(run.text);
+    }
+  }
+  return total;
+}
+DrawStringColor(text:string,x:number,y:number,oldColor=-1):number{
+  return this.WriteString(text,x,y,-1,-1,true,0,-1,oldColor);
+}
   DrawImageAnim(i:Image,x:number,y:number,time:number):void{this.DrawImageCel(i,x,y,i.GetAnimCel(time));}
   DrawImageRotated(i:Image,x:number,y:number,r:number,src?:Rect|null):void;
   DrawImageRotated(i:Image,x:number,y:number,r:number,cx:number,cy:number,src?:Rect|null):void;

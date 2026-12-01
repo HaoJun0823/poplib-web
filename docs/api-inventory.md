@@ -23,3 +23,8 @@
 - Graphics.Translate 累加；PushState/PopState 恢复状态，不能撤销已发出的绘制。
 - Graphics.DrawRect 在右、下边界包含像素；普通绘图和图像色调分别由 mColorizeImages 控制。
 - 旋转、线条、缩放、混合、纹理采样仍需要与 C++ 运行结果做视觉对照。
+
+## v0.1.1 更新
+- DrawImageBox：原版平铺九宫格，支持源子矩形重载。
+- Font / AtlasFont：单层图集字形、基线与 kerning；GetFont / SetFont / DrawString / StringWidth / WriteString。
+- 原版 ImageFont 描述文件、多图层效果和真实资源尚未验证。

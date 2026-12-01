@@ -2,7 +2,9 @@
 
 TypeScript-first experimental compatibility layer for the supplied Team PopWork PopLib
 source, with a PixiJS v8 backend. Outputs JavaScript ESM and TypeScript declarations.
-This is an initial implementation, not a complete port.
+This is a compatibility port for classic game preservation, not a complete port.
+The project follows upstream AGPLv3 and the PopCap Games Framework License v1.1.
+See LICENSE, LICENSE.popcap and LICENSES/README.md for scope.
 
 ## 运行
 
@@ -48,7 +50,7 @@ bundler/package workspace for `poplib-web` imports.
 
 ## Git
 
-The archive includes `.git/` with the `main` branch and initial commits.
+The archive includes `.git/` with the `main` branch and full local history.
 After extracting, run `git log --oneline` and `git status`. No remote is configured.
 To publish later after a license audit, add your own `origin` and push `main`.
 
@@ -58,13 +60,15 @@ To publish later after a license audit, add your own `origin` and push `main`.
   traversal, basic input and the fixed-step loop.
 - The Pixi adapter has a mock-object test, **not** a real GPU/browser integration test.
   The build environment has no cached Pixi dependency; install it locally before running the demo.
-- Per-draw nearest/linear sampling, advanced clipping precision, text, MemoryImage,
+- Per-draw nearest/linear sampling, advanced clipping precision, native ImageFont descriptor parsing, MemoryImage,
   resource parsing, audio, modal focus, keyboard, saving and full API parity are pending.
 - Rotation follows the supplied SDL backend's degree convention. Older SexyAppFramework
   call sites may need a radians-to-degrees compatibility shim. Verify against WinFish.
 - Command batches are rebuilt each frame; optimize pooling/caching before heavy games.
 - The `SexyAppBase` export is an alias for `AppBase`, not a guarantee of old API compatibility.
-- No WinFish source or original game resources were used.
+- WinFish source was consulted for the API compatibility audit; no original game resources are included.
+- Tiled DrawImageBox, Font, single-layer AtlasFont and colored WriteString are implemented.
+- The project is community-preservation oriented; AGPL does not prohibit commercial use.
 - `private: true` prevents accidental npm publication. See `LICENSES/README.md` for
   upstream acknowledgments and licensing caveats.
 
