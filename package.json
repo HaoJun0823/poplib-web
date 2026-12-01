@@ -1,6 +1,6 @@
 {
   "name": "poplib-web",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "description": "An experimental TypeScript PopLib compatibility layer for PixiJS v8",

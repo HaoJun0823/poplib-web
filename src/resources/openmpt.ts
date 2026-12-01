@@ -30,6 +30,8 @@ interface Runtime {
 const RATE=44100;
 const BLOCK=4096;
 const DEFAULT_RUNTIME_URL='/framework/assets/libopenmpt/';
+export interface OpenmptRuntimeAssets {scriptUrl:string;wasmBytes:Uint8Array;}
+type RuntimeLocation=string|OpenmptRuntimeAssets;
 
 let runtimePromise:Promise<Runtime>|null=null;
 
@@ -38,12 +40,13 @@ let runtimePromise:Promise<Runtime>|null=null;
  * exported memory name (`ua`, `ya`, ...), so we read the memory export from
  * the module metadata instead of assuming `exports.memory`.
  */
-function loadRuntime(baseUrl:string):Promise<Runtime>{
+function loadRuntime(baseUrl:RuntimeLocation):Promise<Runtime>{
   if(!runtimePromise)runtimePromise=loadRuntimeOnce(baseUrl).catch(error=>{runtimePromise=null;throw error;});
   return runtimePromise;
 }
 
-async function loadRuntimeOnce(baseUrl:string):Promise<Runtime>{
+async function loadRuntimeOnce(location:RuntimeLocation):Promise<Runtime>{
+  const baseUrl=typeof location==='string'?location:DEFAULT_RUNTIME_URL;
   const global=globalThis as Record<string,any>;
   const wasmUrl=baseUrl+'libopenmpt.wasm';
   let memory:WebAssembly.Memory|null=null;
@@ -52,11 +55,12 @@ async function loadRuntimeOnce(baseUrl:string):Promise<Runtime>{
   global.libopenmpt={
     locateFile:(name:string)=>baseUrl+name,
     instantiateWasm:(imports:WebAssembly.Imports,receive:(instance:WebAssembly.Instance)=>void)=>{
-      void fetch(wasmUrl).then(response=>{
+      const binary=typeof location==='string'?fetch(wasmUrl).then(response=>{
         if(!response.ok)throw Error('HTTP '+response.status+' loading '+wasmUrl);
         return response.arrayBuffer();
-      }).then(bytes=>{
-        const module=new WebAssembly.Module(bytes);
+      }):Promise.resolve(location.wasmBytes);
+      void binary.then(bytes=>{
+        const module=new WebAssembly.Module(new Uint8Array(bytes));
         const exported=WebAssembly.Module.exports(module).find(item=>item.kind==='memory');
         if(!exported)throw Error('libopenmpt.wasm has no exported memory');
         return WebAssembly.instantiate(module,imports).then(instance=>{
@@ -70,7 +74,7 @@ async function loadRuntimeOnce(baseUrl:string):Promise<Runtime>{
 
   await new Promise<void>((resolve,reject)=>{
     const script=document.createElement('script');
-    script.src=baseUrl+'libopenmpt.js';
+    script.src=typeof location==='string'?baseUrl+'libopenmpt.js':location.scriptUrl;
     script.onload=()=>resolve();
     script.onerror=()=>reject(Error('Cannot load '+script.src));
     document.head.appendChild(script);
@@ -94,7 +98,7 @@ export class OpenmptMusicPlayer{
   private context:AudioContext;
   private source:DirectoryAssetSource;
   private onError?:(error:unknown)=>void;
-  private runtimeUrl:string;
+  private runtimeUrl:RuntimeLocation;
   private runtime:Runtime|null=null;
   private modules=new Map<string,{module:number;data:number}>();
   private current=0;
@@ -110,7 +114,7 @@ export class OpenmptMusicPlayer{
   private generation=0;
   private _volume=1;
 
-  constructor(context:AudioContext,source:DirectoryAssetSource,onError?:(error:unknown)=>void,runtimeUrl=DEFAULT_RUNTIME_URL){
+  constructor(context:AudioContext,source:DirectoryAssetSource,onError?:(error:unknown)=>void,runtimeUrl:RuntimeLocation=DEFAULT_RUNTIME_URL){
     this.context=context;this.source=source;this.onError=onError;this.runtimeUrl=runtimeUrl;
   }
 

@@ -1,46 +1,41 @@
 # PopLib Web
 
-## Provenance and upstream
+A TypeScript compatibility layer for classic PopCap-style games. PopLib Web provides a source-guided subset of the PopLib / SexyAppFramework API with browser rendering, local resource loading, widgets, fonts and audio.
 
-- **This archive:** `poplib-web` v0.5.0 (commit `4a84386`), published at
-  https://github.com/HaoJun0823/poplib-web.
-- **Upstream framework:** [teampopwork/PopLib](https://github.com/teampopwork/PopLib) —
-  the cross-platform PopCap SexyAppFramework rewrite (AGPLv3, with Team PopWork's
-  modifications and additions under AGPLv3).
-- **PopCap origin:** portions of the PopCap Games Framework © 2005-2009 PopCap Games,
-  Inc. remain under the PopCap Games Framework License v1.1 (`LICENSE.popcap`,
-  `NOTICE`).
-- **Bundled decoder:** `assets/libopenmpt/` contains the official precompiled
-  libopenmpt 0.8.10 WebAssembly runtime (BSD-3-Clause, with minimp3 / miniz /
-  stb_vorbis notices in `LICENSES/libopenmpt/`). It powers `OpenmptMusicPlayer`
-  and replaces the BASS-based MO3 playback of the original native framework.
-  It is a new dependency, not part of upstream teampopwork/PopLib.
-- **License:** AGPL-3.0-only for newly authored port code (`LICENSE`); full scope
-  in `LICENSES/README.md`. No original game assets are included.
+[简体中文](README.zh-CN.md) · [WinFish Web](https://github.com/HaoJun0823/winfish-web) · [Architecture](docs/architecture.md) · [API inventory](docs/api-inventory.md)
 
-TypeScript-first experimental compatibility layer for the supplied Team PopWork PopLib
-source, with a PixiJS v8 backend. Outputs JavaScript ESM and TypeScript declarations.
-This is a compatibility port for classic game preservation, not a complete port.
-The project follows upstream AGPLv3 and the PopCap Games Framework License v1.1.
-See LICENSE, LICENSE.popcap and LICENSES/README.md for scope.
+The primary consumer is WinFish Web. This is a compatibility port, not a complete replacement for every native PopLib API.
 
-## 运行
+## Features
 
-Requires Node.js 20+ and npm.
+| Area | Implemented |
+| --- | --- |
+| Core | Math primitives, fixed-step AppBase loop, widget tree, focus and pointer input |
+| Graphics | Ordered draw commands, clipping, tinting, additive blending, atlas cels and tiled images |
+| Rendering | PixiJS v8 primary backend, Canvas 2D reference backend, recording renderer for tests |
+| Resources | Original-style XML manifests, image/alpha-mask loading, bitmap-font descriptors, local directory files |
+| Fonts | Unicode fallback using local system fonts, cached high-resolution glyph textures, original Latin metrics |
+| Audio | Local OGG/AU samples, Web Audio voice groups and cancellation, intro/loop clips, original MO3 decoding with libopenmpt WASM |
+
+The audio runtime can load its files from a hosted application or accept embedded WASM bytes and a script URL for standalone HTML clients. The existing request-generation, pause and resume behavior is retained.
+
+## Quick start
+
+Requires Node.js 20+ (22 recommended for CI), npm and Git.
 
 ```sh
-npm install
+git clone https://github.com/HaoJun0823/poplib-web.git
+cd poplib-web
+npm ci
 npm test
 npm run dev
 ```
 
-Open http://localhost:5173/ for the procedural sprite / widget demo.
-No original game assets are required. `npm run build` emits `dist/index.js` and
-`dist/index.d.ts`. The ZIP includes a built `dist/` snapshot so you can inspect the JS.
-PixiJS 8.23.0 and TypeScript 5.8.3 are pinned in package.json; run npm install to create
-the lockfile. The development server binds only to localhost.
+Open <http://127.0.0.1:5173/> (or localhost as printed by the dev server). The procedural demo does not need any original game assets. `npm run build` produces ESM JavaScript, `.d.ts` declarations and copies the bundled decoder into `dist/assets/libopenmpt/`.
 
-## Example
+The package is private to prevent accidental npm publication. Use a pinned Git submodule or a local package dependency; WinFish Web builds the framework before the game.
+
+## Minimal example
 
 ```ts
 import * as PIXI from 'pixi.js';
@@ -55,6 +50,7 @@ class Board extends Widget {
 
 const renderer = await PixiRenderer.create(PIXI, 640, 480);
 document.body.appendChild(renderer.canvas);
+
 const app = new AppBase(renderer);
 const board = new Board();
 board.Resize(0, 0, 640, 480);
@@ -63,84 +59,46 @@ app.BindInput(renderer.canvas);
 app.Start();
 ```
 
-Import from `./dist/index.js` when using the standalone files, or configure your
-bundler/package workspace for `poplib-web` imports.
+For a direct browser ESM setup, resolve `poplib-web` to `dist/index.js` with an import map. For CPU inspection, substitute `CanvasReferenceRenderer`; `RecordingRenderer` records the same commands without a GPU.
 
-## Git
+## Local audio and standalone HTML
 
-The `main` branch carries the original archive history. The repository is published at
-https://github.com/HaoJun0823/poplib-web:
+`OpenmptMusicPlayer` decodes the player's local MO3 modules through libopenmpt. Call `Prepare()` and `Unlock()` from the application startup flow, with the audio context created during a trusted gesture. The optional fourth constructor argument can be a runtime directory URL (default `/framework/assets/libopenmpt/`) or:
 
-```sh
-git clone https://github.com/HaoJun0823/poplib-web.git
+```ts
+const runtime = {
+  scriptUrl: URL.createObjectURL(new Blob([decoderJs], { type: 'text/javascript' })),
+  wasmBytes: new Uint8Array(decoderWasm),
+};
+const music = new OpenmptMusicPlayer(audioContext, source, onError, runtime);
+await music.Prepare();
 ```
 
-## Current boundaries
+Here `decoderJs` and `decoderWasm` are the bytes of the existing bundled runtime, and `source` is a `DirectoryAssetSource`. Reuse the runtime for the page lifetime. The player streams PCM via Web Audio; resume restarts the current intro/loop segment rather than promising exact sample-position continuity. `BrowserMusicPlayer` remains available for local prepared clips. Stop drawing and dispose of audio, glyph and image resources before destroying the renderer.
 
-- Core unit tests cover rectangles, colors, frame timing, graphics commands, widget
-  traversal, basic input and the fixed-step loop.
-- The Pixi adapter has a mock-object test, **not** a real GPU/browser integration test.
-  The build environment has no cached Pixi dependency; install it locally before running the demo.
-- ResourceManager now parses original-style manifests, loads images, merges alpha masks,
-  and reads the single-layer ImageFont descriptor dialect. See docs/resources.md.
-- Basic image controls and local OGG/AU sound loading have been added. AU mu-law is decoded to PCM WAV.
-- Multi-layer fonts, scaling/tag selection, TGA/JPEG2000 decoding, full audio playback validation,
-  MemoryImage, modal focus, keyboard, saving, and full API parity are pending.
-- Per-draw nearest/linear sampling and advanced clipping precision still require fidelity tests.
-- Rotation follows the supplied SDL backend's degree convention. Older SexyAppFramework
-  call sites may need a radians-to-degrees compatibility shim. Verify against WinFish.
-- Command batches are rebuilt each frame; optimize pooling/caching before heavy games.
-- The `SexyAppBase` export is an alias for `AppBase`, not a guarantee of old API compatibility.
-- WinFish source was consulted for the API compatibility audit; no original game resources are included.
-- Tiled DrawImageBox, Font, single-layer AtlasFont and colored WriteString are implemented.
-- The project is community-preservation oriented; AGPL does not prohibit commercial use.
-- `private: true` prevents accidental npm publication. See `LICENSES/README.md` for
-  upstream acknowledgments and licensing caveats.
+## Development and compatibility
 
-See [architecture](docs/architecture.md), [API inventory](docs/api-inventory.md), and [classic compatibility](docs/classic-compatibility.md).
+```sh
+npm test
+npm run build
+```
 
-## Upstream acknowledgment
+Tests cover core draw commands and input, resource parsing, Unicode fallback, audio state transitions and the mock Pixi adapter. They do not replace real browser/GPU/audio acceptance.
 
-This product includes portions of the PopCap Games Framework, © 2005-2009 PopCap Games, Inc.
-All rights reserved. (http://popcapframework.sourceforge.net/).
+- The native API is only partially implemented. Multi-layer fonts, advanced image formats and exact per-draw sampling/clipping remain limited.
+- Rotation uses degrees to match the audited SDL backend; other native callers may need a conversion.
+- Draw command batches are rebuilt each frame. Benchmark heavy scenes before expanding scope.
+- `SexyAppBase` is an alias for `AppBase`, not a guarantee of full native ABI/API compatibility.
 
-## Reference backend
+See [resources](docs/resources.md), [classic compatibility](docs/classic-compatibility.md), [reference renderer](docs/reference-renderer.md), [roadmap](docs/roadmap.md), and [API inventory](docs/api-inventory.md).
 
-An optional `CanvasReferenceRenderer` is provided for offline browser inspection. PixiJS remains the primary renderer. See [reference renderer](docs/reference-renderer.md) for limitations.
+## Provenance and licenses
 
+- [teampopwork/PopLib](https://github.com/teampopwork/PopLib): upstream cross-platform PopCap framework rewrite; Team PopWork modifications under AGPLv3.
+- Newly authored web compatibility code: AGPL-3.0-only ([LICENSE](LICENSE)).
+- PopCap Games Framework portions: PopCap Games Framework License v1.1 ([LICENSE.popcap](LICENSE.popcap), [NOTICE](NOTICE)).
+- Bundled libopenmpt 0.8.10 WebAssembly runtime: BSD-3-Clause and bundled dependency notices, see [LICENSES](LICENSES/README.md).
 
-## Audio adapters (v0.4.0)
+No original game assets are included. The decoder is a separate browser dependency, not upstream PopLib code. See the license inventory for exact scope.
 
-The local resource layer now exports `WebAudioSoundManager` for
-decoded sample buffers, 32 bounded voices, master gain, semitone
-pitch, short-delay scheduling and group cancellation. Use `Unlock`
-from a trusted browser gesture, `SetPaused` and `StopGroup` to
-cancel pending effects, and `Dispose` to close the context.
-
-The existing `BrowserSoundManager` remains a media-element
-fallback with pitch, master volume and cancellation. The generic
-`BrowserMusicPlayer` accepts local intro/loop clip paths, handles
-autoplay retry and preserves position on pause. It does not
-decode tracker formats itself. `AppBase.ResetTiming` clears the
-fixed-step backlog for host focus/visibility changes.
-
-The new unit tests use injected audio doubles; actual audible
-browser acceptance remains pending.
-
-
-## Unicode font fallback (v0.5.0)
-
-`UnicodeFallbackFont` decorates an existing Font with a supplied
-`UnicodeGlyphProvider`, preserving whole Latin runs and native
-metrics. `BrowserGlyphCache` rasterizes non-ASCII characters using
-local system fonts into renderer-owned textures, reusing glyphs
-by character, size and outline. It works with both browser
-renderers. Use `ResourceManager.SetFontDecorator` to opt in;
-call the cache's `Dispose` after stopping drawing and before
-destroying the renderer. No font data is bundled. The supplied
-tests use injected providers/Canvas doubles; real browser
-system-font and GPU acceptance remains separate.
-
-## v0.6.0 — Browser feedback
-
-Preserves the official libopenmpt WASM distribution and its separate licenses. `OpenmptMusicPlayer` recreates its gain node after pause and rejects stale async loads. The fallback font uses 2x glyph rasterization with logical dimensions, and pointer capture is canceled on window blur. DirectoryAssetSource accepts an optional map of authorized File handles to relative paths. See the added lifecycle tests. Real browser audio and typography remain acceptance items.
+This product includes portions of the PopCap Games Framework, © 2005–2009 PopCap Games, Inc. All rights reserved. (<http://popcapframework.sourceforge.net/>).
