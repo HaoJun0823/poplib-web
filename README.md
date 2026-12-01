@@ -1,5 +1,18 @@
 # PopLib Web
 
+## Provenance and upstream
+
+- **This archive:** `poplib-web` v0.5.0 (commit `4a84386`), published at
+  https://github.com/HaoJun0823/poplib-web.
+- **Upstream framework:** [teampopwork/PopLib](https://github.com/teampopwork/PopLib) —
+  the cross-platform PopCap SexyAppFramework rewrite (AGPLv3, with Team PopWork's
+  modifications and additions under AGPLv3).
+- **PopCap origin:** portions of the PopCap Games Framework © 2005-2009 PopCap Games,
+  Inc. remain under the PopCap Games Framework License v1.1 (`LICENSE.popcap`,
+  `NOTICE`).
+- **License:** AGPL-3.0-only for newly authored port code (`LICENSE`); full scope
+  in `LICENSES/README.md`. No original game assets are included.
+
 TypeScript-first experimental compatibility layer for the supplied Team PopWork PopLib
 source, with a PixiJS v8 backend. Outputs JavaScript ESM and TypeScript declarations.
 This is a compatibility port for classic game preservation, not a complete port.
@@ -50,9 +63,12 @@ bundler/package workspace for `poplib-web` imports.
 
 ## Git
 
-The archive includes `.git/` with the `main` branch and full local history.
-After extracting, run `git log --oneline` and `git status`. No remote is configured.
-To publish later after a license audit, add your own `origin` and push `main`.
+The `main` branch carries the original archive history. The repository is published at
+https://github.com/HaoJun0823/poplib-web:
+
+```sh
+git clone https://github.com/HaoJun0823/poplib-web.git
+```
 
 ## Current boundaries
 
