@@ -140,3 +140,7 @@ call the cache's `Dispose` after stopping drawing and before
 destroying the renderer. No font data is bundled. The supplied
 tests use injected providers/Canvas doubles; real browser
 system-font and GPU acceptance remains separate.
+
+## v0.6.0 — Browser feedback
+
+Preserves the official libopenmpt WASM distribution and its separate licenses. `OpenmptMusicPlayer` recreates its gain node after pause and rejects stale async loads. The fallback font uses 2x glyph rasterization with logical dimensions, and pointer capture is canceled on window blur. DirectoryAssetSource accepts an optional map of authorized File handles to relative paths. See the added lifecycle tests. Real browser audio and typography remain acceptance items.

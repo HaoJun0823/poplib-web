@@ -39,7 +39,7 @@ let runtimePromise:Promise<Runtime>|null=null;
  * the module metadata instead of assuming `exports.memory`.
  */
 function loadRuntime(baseUrl:string):Promise<Runtime>{
-  if(!runtimePromise)runtimePromise=loadRuntimeOnce(baseUrl);
+  if(!runtimePromise)runtimePromise=loadRuntimeOnce(baseUrl).catch(error=>{runtimePromise=null;throw error;});
   return runtimePromise;
 }
 
@@ -98,6 +98,7 @@ export class OpenmptMusicPlayer{
   private runtime:Runtime|null=null;
   private modules=new Map<string,{module:number;data:number}>();
   private current=0;
+  private requested:OpenmptMusicCue|null=null;
   private cue:OpenmptMusicCue|null=null;
   private phase:'intro'|'loop'='intro';
   private gain:GainNode|null=null;
@@ -138,24 +139,26 @@ export class OpenmptMusicPlayer{
   Play(cue:OpenmptMusicCue|null){
     if(this.disposed)return;
     if(!cue){this.Stop();return;}
-    if(this.cue?.file===cue.file&&this.cue?.start===cue.start&&this.cue?.loop===cue.loop&&this.timer!==null)return;
+    if(this.requested?.file===cue.file&&this.requested?.start===cue.start&&this.requested?.loop===cue.loop)return;
     if(!this.has(cue)){this.Stop();return;}
-    void this.startCue(cue);
+    this.requested={...cue};void this.startCue(cue);
   }
 
   private async startCue(cue:OpenmptMusicCue):Promise<void>{
     const generation=++this.generation;
-    this.StopScheduled();
+    this.StopScheduled();this.cue=null;
     try{
       await this.Prepare();
+      if(generation!==this.generation||this.disposed)return;
       const api=this.api;
       let entry=this.modules.get(cue.file);
       if(!entry){
         const file=this.source.getFile(cue.file)!;
         const data=new Uint8Array(await file.arrayBuffer());
+        if(generation!==this.generation||this.disposed)return;
         if(data.length<4||data[0]!==0x4d||data[1]!==0x4f||data[2]!==0x33)throw Error('Not an MO3 module: '+cue.file);
         if(data.length>64*1024*1024)throw Error('Music module too large: '+cue.file);
-        const ptr=api._malloc(data.length);
+        const ptr=api._malloc(data.length);if(!ptr)throw Error('libopenmpt allocation failed');
         new Uint8Array(this.runtime!.memory.buffer).set(data,ptr);
         const mod=api._openmpt_module_create_from_memory(ptr,data.length,0,0,0);
         if(!mod){api._free(ptr);throw Error('libopenmpt cannot decode '+cue.file);}
@@ -168,14 +171,13 @@ export class OpenmptMusicPlayer{
       this.cue={...cue};
       this.phase='intro';
       this.seek(cue.start);
-      this.gain=this.context.createGain();
-      this.gain.gain.value=this._volume;
-      this.gain.connect(this.context.destination);
-      this.nextTime=this.context.currentTime+0.08;
-      this.paused=false;
-      this.timer=window.setInterval(()=>this.pump(),40);
-      this.pump();
-    }catch(error){this.onError?.(error);this.Stop();}
+      if(!this.paused)this.startScheduled();
+    }catch(error){if(generation===this.generation&&!this.disposed){this.onError?.(error);this.Stop();}}
+  }
+
+  private startScheduled(){
+    this.gain=this.context.createGain();this.gain.gain.value=this._volume;this.gain.connect(this.context.destination);
+    this.nextTime=this.context.currentTime+0.08;this.timer=window.setInterval(()=>this.pump(),40);this.pump();
   }
 
   private seek(order:number){
@@ -219,16 +221,14 @@ export class OpenmptMusicPlayer{
   }
 
   SetPaused(value:boolean){
-    if(this.disposed||value===this.paused||!this.cue)return;
-    this.paused=value;
+    if(this.disposed||value===this.paused)return;
+    this.paused=value;if(!this.cue||!this.current)return;
     if(value){this.StopScheduled();}
     else{
       // Resume from the current segment boundary; the original WAV path used
       // HTMLAudioElement.pause(), which also resumes at the element position.
       this.seek(this.phase==='intro'?this.cue.start:this.cue.loop);
-      this.nextTime=this.context.currentTime+0.08;
-      this.timer=window.setInterval(()=>this.pump(),40);
-      this.pump();
+      this.startScheduled();
     }
   }
 
@@ -242,8 +242,7 @@ export class OpenmptMusicPlayer{
   Stop(){
     this.generation++;
     this.StopScheduled();
-    this.cue=null;
-    this.paused=false;
+    this.cue=null;this.requested=null;
   }
 
   Dispose(){

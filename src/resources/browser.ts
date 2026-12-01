@@ -5,9 +5,9 @@ import type {Image} from '../image.js';
 /** Browser-local directory; no upload, network, or persistent storage. */
 export class DirectoryAssetSource implements AssetSource{
   private files=new Map<string,File>();
-  constructor(files:Iterable<File>){
+  constructor(files:Iterable<File>,relativePaths?:ReadonlyMap<File,string>){
     for(const file of files){
-      const full=file.webkitRelativePath||file.name;
+      const full=relativePaths?.get(file)||file.webkitRelativePath||file.name;
       const slash=full.indexOf('/');
       const relative=slash>=0?full.slice(slash+1):full;
       const k=assetPath(relative).toLowerCase();

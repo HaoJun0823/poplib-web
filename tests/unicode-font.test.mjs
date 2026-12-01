@@ -28,7 +28,7 @@ test('Browser glyph rasterizer caches by glyph, size and outline and releases re
  try{
   const renderer={fromCanvas:c=>{const i=new Image(c.width,c.height,c);created.push(i);return i;},releaseImage:i=>{released.push(i);i.source=undefined;}};
   const cache=new BrowserGlyphCache(renderer,'"Local CJK",sans-serif');
-  const first=cache.glyph('魚',12,true);assert.equal(first.advance,12);
+  const first=cache.glyph('魚',12,true);assert.equal(first.advance,12);assert.equal(first.image.mWidth,32);assert.equal(first.width,16);
   assert.equal(cache.glyph('魚',12,true),first);assert.notEqual(cache.glyph('鱼',12,true),first);assert.notEqual(cache.glyph('魚',12,false),first);
   assert.equal(created.length,3);assert.equal(calls.filter(c=>c[0]==='stroke').length,2);
   cache.Dispose();cache.Dispose();assert.equal(released.length,3);assert.throws(()=>cache.glyph('魚',12,true),/disposed/);

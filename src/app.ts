@@ -44,10 +44,12 @@ export class AppBase {
     const up=(e:PointerEvent)=>{if(pointer!==e.pointerId)return;pointer=null;wm.MouseUp(...pos(e),1);};
     const cancel=(e:PointerEvent)=>{if(pointer!==e.pointerId)return;pointer=null;wm.CancelPointer();};
     const leave=()=>wm.MouseExit();
+    const blur=()=>{const captured=pointer;pointer=null;wm.CancelPointer();if(captured!==null&&canvas.hasPointerCapture?.(captured))try{canvas.releasePointerCapture(captured);}catch{}};
+    globalThis.window?.addEventListener('blur',blur);
     canvas.addEventListener('pointerdown',down);canvas.addEventListener('pointermove',move);canvas.addEventListener('pointerup',up);
     canvas.addEventListener('pointercancel',cancel);canvas.addEventListener('lostpointercapture',cancel);canvas.addEventListener('pointerleave',leave);
     this.detachInput=()=>{canvas.removeEventListener('pointerdown',down);canvas.removeEventListener('pointermove',move);
-      canvas.removeEventListener('pointerup',up);canvas.removeEventListener('pointercancel',cancel);
+      canvas.removeEventListener('pointerup',up);globalThis.window?.removeEventListener('blur',blur);canvas.removeEventListener('pointercancel',cancel);
       canvas.removeEventListener('lostpointercapture',cancel);canvas.removeEventListener('pointerleave',leave);wm.CancelPointer();};
   }
   Shutdown():void{if(this.mShutdown)return;this.Stop();this.detachInput?.();this.detachInput=null;this.renderer.destroy?.();this.mShutdown=true;}
