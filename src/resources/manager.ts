@@ -2,7 +2,7 @@
 import {Image,AnimInfo,AnimType} from '../image.js';
 import {Font} from '../font.js';
 import {ImageFont} from './imagefont.js';
-import {ImageLoader} from './pixels.js';
+import {ImageLoader,type ImageOptions} from './pixels.js';
 import {ResourceManifest,type ResourceKind,type ResourceSpec,hasAttribute,assetPath} from './manifest.js';
 type Value=Image|Font|number;
 type SoundLoader=(spec:ResourceSpec)=>Promise<number>;
@@ -83,6 +83,30 @@ export class ResourceManager{
   private replace(kind:ResourceKind,id:string,value:Value):boolean{
     this.idle();const k=key(kind,id);if(!this.specs.has(k))return false;this.loaded.set(k,value);return true;
   }
+  private imageOptions(spec:ResourceSpec):ImageOptions{
+    const a=spec.attributes,alphaColor=a.alphacolor===undefined?0xffffff:parseInt(a.alphacolor.replace(/^0x/i,''),16);
+    if(!Number.isFinite(alphaColor)||alphaColor<0||alphaColor>0xffffff)throw new Error('Invalid alphacolor');
+    return {cols:integer(a,'cols',1),rows:integer(a,'rows',1),alphaColor,
+      alphaImage:a.alphaimage,alphaGrid:a.alphagrid,autoAlpha:!hasAttribute(spec,'noalpha'),
+      variant:a.variant,nearest:hasAttribute(spec,'nearestfilter')};
+  }
+  /**
+   * Replace a loaded mask resource with a background-colored overlay. The
+   * replacement is tracked and released by this manager, just like the
+   * original image; callers never need to read a renderer's private texture.
+   */
+  async ReplaceImageWithBackgroundMask(maskId:string,backgroundId:string,x:number,y:number):Promise<Image>{
+    this.idle();
+    const mask=this.specs.get(key('Image',maskId)),background=this.specs.get(key('Image',backgroundId));
+    if(!mask||!background||!this.GetImage(maskId)||!this.GetImage(backgroundId))
+      throw new Error('Background mask requires two loaded image resources: '+maskId+', '+backgroundId);
+    this.busy=true;
+    try{
+      const image=await this.imageLoader.loadBackgroundMask(background.path,this.imageOptions(background),
+        mask.path,this.imageOptions(mask),x,y);
+      this.images.add(image);this.loaded.set(key('Image',maskId),image);return image;
+    }finally{this.busy=false;}
+  }
   private async loadSpec(spec:ResourceSpec):Promise<Value>{
     const k=key(spec.kind,spec.id),existing=this.loaded.get(k);
     if(existing!==undefined)return existing;
@@ -91,11 +115,7 @@ export class ResourceManager{
     let value:Value;
     if(spec.kind==='Image'){
       const info=anim(spec);
-      const alphaColor=a.alphacolor===undefined?0xffffff:parseInt(a.alphacolor.replace(/^0x/i,''),16);
-      if(!Number.isFinite(alphaColor)||alphaColor<0||alphaColor>0xffffff)throw new Error('Invalid alphacolor');
-      const image=await this.imageLoader.load(spec.path,{cols:integer(a,'cols',1),rows:integer(a,'rows',1),
-        alphaColor,alphaImage:a.alphaimage,alphaGrid:a.alphagrid,autoAlpha:!hasAttribute(spec,'noalpha'),
-        variant:a.variant,nearest:hasAttribute(spec,'nearestfilter')});
+      const image=await this.imageLoader.load(spec.path,this.imageOptions(spec));
       image.mAnimInfo=info;this.images.add(image);value=image;
     }else if(spec.kind==='Font'){
       if(a.tags?.trim())throw new Error('ImageFont layer tags are not implemented');

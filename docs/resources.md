@@ -75,3 +75,16 @@ Verified against the provided archive: 4 groups, 53 resource definitions, all
 four shipped font descriptors and their actual atlas pixels parsed and loaded
 through a CPU recording-image factory. This is not browser/GPU validation.
 The WinFish ZIP has no original game resource manifest or game artwork.
+
+## Background-colored masks
+
+Alpha-only resources load as white RGB plus the decoded alpha channel by design.
+Some games use those resources as the alpha of a cropped background, rather than
+as drawable white sprites. After loading both resources, call
+`await manager.ReplaceImageWithBackgroundMask(maskId, backgroundId, x, y)`.
+The derived texture takes RGB from the intersecting background region and alpha
+from the decoded mask; draw it at that intersection's top-left corner. The
+manager owns both the old and derived images until `Dispose()`. This operation
+does not rely on renderer-specific texture readback and works with both renderers.
+
+`composeBackgroundMask` provides the pure RGBA operation for other consumers.

@@ -38,6 +38,27 @@ export function composeAlphaGrid(base:Pixels,mask:Pixels,rows:number,cols:number
     p.data[(y*p.width+x)*4+3]=mask.data[((y%h)*w+(x%w))*4+2];
   return p;
 }
+/**
+ * Copy the background RGB under a positioned mask, using the mask's already
+ * decoded alpha channel. This is distinct from composeAlpha (raw grayscale
+ * mask loading): the mask may itself have been loaded from an alpha-only file.
+ * The returned image covers the intersection of the two image rectangles.
+ */
+export function composeBackgroundMask(background:Pixels,mask:Pixels,x:number,y:number):Pixels{
+  valid(background);valid(mask);
+  if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y))throw new Error('Invalid mask position');
+  const left=Math.max(0,x),top=Math.max(0,y);
+  const width=Math.min(background.width,x+mask.width)-left,height=Math.min(background.height,y+mask.height)-top;
+  if(width<=0||height<=0)throw new Error('Background mask does not overlap image');
+  const data=new Uint8ClampedArray(width*height*4);
+  for(let row=0;row<height;row++)for(let col=0;col<width;col++){
+    const i=(row*width+col)*4,b=((top+row)*background.width+left+col)*4;
+    const m=((top-y+row)*mask.width+left-x+col)*4;
+    data[i]=background.data[b];data[i+1]=background.data[b+1];data[i+2]=background.data[b+2];
+    data[i+3]=mask.data[m+3];
+  }
+  return {width,height,data};
+}
 /** Per-request image creation; decoded resources never mutate their input pixel buffers. */
 export class ImageLoader{
   constructor(public readonly source:AssetSource,private readonly factory:ImageFactory,
@@ -50,7 +71,7 @@ export class ImageLoader{
     for(const candidate of names){const p=await this.source.readPixels(candidate);if(p){valid(p);return p;}}
     return null;
   }
-  async load(path:string,options:ImageOptions={}):Promise<Image>{
+  async resolvePixels(path:string,options:ImageOptions={}):Promise<Pixels>{
     path=assetPath(path);
     let pixels=await this.find(path);
     const cols=options.cols??1,rows=options.rows??1;
@@ -76,8 +97,21 @@ export class ImageLoader{
     }
     if(!pixels)throw new Error('Image not found: '+path);
     if(cols>pixels.width||rows>pixels.height)throw new Error('Image grid exceeds image: '+path);
+    return pixels;
+  }
+  async load(path:string,options:ImageOptions={}):Promise<Image>{
+    path=assetPath(path);
+    const pixels=await this.resolvePixels(path,options);
     const image=this.factory(pixels,path,options.nearest??false);
-    image.mFilePath=path;image.mNumCols=cols;image.mNumRows=rows;return image;
+    image.mFilePath=path;image.mNumCols=options.cols??1;image.mNumRows=options.rows??1;return image;
+  }
+  /** Derive a renderer-owned overlay from two local resource definitions. */
+  async loadBackgroundMask(backgroundPath:string,backgroundOptions:ImageOptions,maskPath:string,maskOptions:ImageOptions,x:number,y:number):Promise<Image>{
+    const background=await this.resolvePixels(backgroundPath,backgroundOptions);
+    const mask=await this.resolvePixels(maskPath,maskOptions);
+    const pixels=composeBackgroundMask(background,mask,x,y);
+    const image=this.factory(pixels,maskPath,maskOptions.nearest??false);
+    image.mFilePath=maskPath;return image;
   }
   dispose(image:Image):void{this.release?.(image);}
 }

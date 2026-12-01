@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ResourceManifest,ResourceManager,ImageLoader,Image,ImageFont,Graphics,Rect,Color,
- composeAlpha,composeAlphaGrid,assetPath,DirectoryAssetSource} from '../dist/index.js';
+ composeAlpha,composeAlphaGrid,composeBackgroundMask,assetPath,DirectoryAssetSource} from '../dist/index.js';
 function pixels(w,h,rgba){return {width:w,height:h,data:new Uint8ClampedArray(Array.from({length:w*h},(_,i)=>typeof rgba==='function'?rgba(i):rgba).flat())};}
 function fixture(texts={},images={}){
  const source={async readText(p){return texts[p]??null;},async readPixels(p){return images[p]??null;}};
@@ -130,4 +130,35 @@ test('directory source maps selected root, paths and legacy text locally',async(
  const src=new DirectoryAssetSource([f]);assert.deepEqual(src.paths,['fonts/sample.txt']);
  assert.equal(await src.readText('fonts/sample.txt'),'Aé');
  assert.equal(await src.readText('missing'),null);
+});
+
+test('background mask uses the positioned background RGB and decoded mask alpha, including clipped edges',()=>{
+ const bg=pixels(3,2,i=>[10+i,40+i,70+i,255]);
+ const mask=pixels(2,2,i=>[255,255,255,[0,64,128,255][i]]);
+ const out=composeBackgroundMask(bg,mask,1,0);
+ assert.deepEqual([out.width,out.height],[2,2]);
+ assert.deepEqual([...out.data],[11,41,71,0,12,42,72,64,14,44,74,128,15,45,75,255]);
+ const clipped=composeBackgroundMask(bg,mask,-1,1);
+ assert.deepEqual([clipped.width,clipped.height],[1,1]);
+ assert.deepEqual([...clipped.data],[13,43,73,64]);
+ assert.equal(mask.data[0],255);
+ assert.throws(()=>composeBackgroundMask(bg,mask,3,0),/overlap/);
+ assert.throws(()=>composeBackgroundMask(bg,mask,.5,0),/position/);
+});
+test('loaded alpha-only resources become background-colored overlays and are disposed by the resource manager',async()=>{
+ const {loader,released}=fixture({},{
+  'images/bg.jpg':pixels(3,2,i=>[10+i,50+i,100+i,255]),
+  'images/_mask.jpg':pixels(2,1,i=>[0,0,i?192:64,255])
+ });
+ const rm=new ResourceManager(loader);
+ assert.equal(rm.ParseResources('<ResourceManifest><Resources id="Init"><SetDefaults path="images" idprefix="IMAGE_"/><Image id="BG" path="bg"/><Image id="MASK" path="mask"/></Resources></ResourceManifest>'),true);
+ assert.equal(await rm.LoadResources('Init'),true);
+ const raw=rm.GetImageThrow('IMAGE_MASK');
+ assert.deepEqual([...raw.source.pixels.data],[255,255,255,64,255,255,255,192]);
+ const derived=await rm.ReplaceImageWithBackgroundMask('IMAGE_MASK','IMAGE_BG',1,1);
+ assert.equal(rm.GetImageThrow('IMAGE_MASK'),derived);
+ assert.notEqual(derived,raw);
+ assert.deepEqual([...derived.source.pixels.data],[14,54,104,64,15,55,105,192]);
+ await assert.rejects(rm.ReplaceImageWithBackgroundMask('IMAGE_MASK','IMAGE_MISSING',0,0),/loaded image resources/);
+ rm.Dispose();assert.equal(released.length,3);assert.ok(released.includes(raw));assert.ok(released.includes(derived));
 });
