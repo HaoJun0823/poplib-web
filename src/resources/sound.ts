@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type {ResourceSpec} from './manifest.js';
+import type {SampleOptions} from './web-audio.js';
 import type {DirectoryAssetSource} from './browser.js';
 
 export function decodeMuLaw(value:number):number{
@@ -29,7 +30,14 @@ interface Sound{url:string;volume:number;}
 /** Local SFX adapter. Playback is initiated by browser user interaction. */
 export class BrowserSoundManager{
   private sounds:Sound[]=[];private voices=new Set<HTMLAudioElement>();
-  private disposed=false;volume=1;
+  private disposed=false;private paused=false;private _volume=1;private metadata=new Map<HTMLAudioElement,{volume:number;group?:string}>();
+  get volume(){return this._volume;}
+  set volume(v:number){if(!Number.isFinite(v))throw Error('Invalid sound volume');this._volume=Math.max(0,Math.min(1,v));for(const [a,m] of this.metadata)a.volume=Math.min(1,m.volume*this._volume);}
+  async Unlock(){return !this.disposed;}
+  StopGroup(group:string){for(const [a,m] of this.metadata)if(m.group===group)this.stop(a);}
+  StopAll(){for(const a of [...this.voices])this.stop(a);}
+  SetPaused(v:boolean){this.paused=v;if(v)this.StopAll();}
+  private stop(a:HTMLAudioElement){a.pause();this.voices.delete(a);this.metadata.delete(a);}
   constructor(private readonly source:DirectoryAssetSource,private readonly onError?:(e:unknown)=>void){}
   async LoadSound(spec:ResourceSpec):Promise<number>{
     if(this.disposed)throw new Error('SoundManager disposed');
@@ -39,22 +47,24 @@ export class BrowserSoundManager{
     let blob:Blob;
     if(path.toLowerCase().endsWith('.au'))blob=new Blob([auToWav(await file.arrayBuffer())],{type:'audio/wav'});
     else blob=new Blob([file],{type:path.toLowerCase().endsWith('.ogg')?'audio/ogg':path.toLowerCase().endsWith('.wav')?'audio/wav':'audio/mpeg'});
+    if(this.disposed)throw Error('SoundManager disposed during load');
     const volume=Number(spec.attributes.volume??1);
     if(!Number.isFinite(volume)||volume<0)throw new Error('Invalid sound volume');
     const id=this.sounds.length;this.sounds.push({url:URL.createObjectURL(blob),volume});return id;
   }
-  PlaySample(id:number):void{
-    const sound=this.sounds[id];if(!sound||this.disposed)return;
-    if(this.voices.size>=16){const voice=this.voices.values().next().value!;voice.pause();this.voices.delete(voice);}
-    const voice=new Audio(sound.url);voice.volume=Math.max(0,Math.min(1,sound.volume*this.volume));
+  PlaySample(id:number,options:SampleOptions={}):void{
+    const sound=this.sounds[id];if(!sound||this.disposed||this.paused||this.volume===0||![options.volume??1,options.semitones??0].every(Number.isFinite))return;
+    if(this.voices.size>=16){const voice=this.voices.values().next().value!;this.stop(voice);}
+    const voice=new Audio(sound.url),v=Math.max(0,Math.min(1,sound.volume*(options.volume??1)));voice.volume=v*this.volume;
+    voice.preservesPitch=false;voice.playbackRate=2**(Math.max(-24,Math.min(24,options.semitones??0))/12);this.metadata.set(voice,{volume:v,group:options.group});
     this.voices.add(voice);
-    const stop=()=>this.voices.delete(voice);
+    const stop=()=>{this.voices.delete(voice);this.metadata.delete(voice);};
     voice.addEventListener('ended',stop,{once:true});
     voice.addEventListener('error',()=>{stop();this.onError?.(voice.error);},{once:true});
     void voice.play().catch(e=>{stop();this.onError?.(e);});
   }
   Dispose():void{
-    this.disposed=true;for(const voice of this.voices)voice.pause();this.voices.clear();
+    this.disposed=true;this.StopAll();
     for(const sound of this.sounds)URL.revokeObjectURL(sound.url);this.sounds=[];
   }
 }

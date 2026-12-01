@@ -32,7 +32,8 @@ export class AppBase {
       if(this.raf!==null)this.raf=requestAnimationFrame(tick);};
     this.raf=requestAnimationFrame(tick);
   }
-  Stop():void{if(this.raf!==null)cancelAnimationFrame(this.raf);this.raf=null;this.previous=null;this.clock.reset();}
+  ResetTiming():void{this.previous=null;this.clock.reset();}
+  Stop():void{if(this.raf!==null)cancelAnimationFrame(this.raf);this.raf=null;this.ResetTiming();}
   BindInput(canvas:HTMLCanvasElement):void{
     this.detachInput?.();canvas.style.touchAction='none';
     const wm=this.mWidgetManager;let pointer:number|null=null;

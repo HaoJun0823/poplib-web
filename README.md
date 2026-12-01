@@ -86,3 +86,22 @@ All rights reserved. (http://popcapframework.sourceforge.net/).
 ## Reference backend
 
 An optional `CanvasReferenceRenderer` is provided for offline browser inspection. PixiJS remains the primary renderer. See [reference renderer](docs/reference-renderer.md) for limitations.
+
+
+## Audio adapters (v0.4.0)
+
+The local resource layer now exports `WebAudioSoundManager` for
+decoded sample buffers, 32 bounded voices, master gain, semitone
+pitch, short-delay scheduling and group cancellation. Use `Unlock`
+from a trusted browser gesture, `SetPaused` and `StopGroup` to
+cancel pending effects, and `Dispose` to close the context.
+
+The existing `BrowserSoundManager` remains a media-element
+fallback with pitch, master volume and cancellation. The generic
+`BrowserMusicPlayer` accepts local intro/loop clip paths, handles
+autoplay retry and preserves position on pause. It does not
+decode tracker formats itself. `AppBase.ResetTiming` clears the
+fixed-step backlog for host focus/visibility changes.
+
+The new unit tests use injected audio doubles; actual audible
+browser acceptance remains pending.
