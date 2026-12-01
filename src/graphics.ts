@@ -1,7 +1,7 @@
 import {Color,Rect} from './math.js';
 import {Image} from './image.js';
 export enum DrawMode { Normal, Additive }
-export interface DrawState {clip:Rect;color:Color;mode:DrawMode;linear:boolean;}
+export interface DrawState {clip:Rect;color:Color;mode:DrawMode;linear:boolean;nearest:boolean;}
 export type DrawCommand =
   | (DrawState & {kind:'rect';rect:Rect})
   | (DrawState & {kind:'line';x1:number;y1:number;x2:number;y2:number})
@@ -15,8 +15,8 @@ export class Graphics {
   static readonly DRAWMODE_NORMAL=DrawMode.Normal;
   static readonly DRAWMODE_ADDITIVE=DrawMode.Additive;
   mTransX=0;mTransY=0;mScaleX=1;mScaleY=1;mScaleOrigX=0;mScaleOrigY=0;
-  mClipRect:Rect;mColor=Color.White;mDrawMode=DrawMode.Normal;
-  mColorizeImages=false;mFastStretch=false;mLinearBlend=true;
+  mClipRect:Rect;mColor=Color.Black;mDrawMode=DrawMode.Normal;
+  mColorizeImages=false;mFastStretch=false;mLinearBlend=false;
   private stack:ReturnType<Graphics['snapshot']>[]=[];
   constructor(public readonly width:number,public readonly height:number,
     public readonly commands:DrawCommand[]=[]){this.mClipRect=new Rect(0,0,width,height);}
@@ -27,7 +27,7 @@ export class Graphics {
     mFastStretch:this.mFastStretch,mLinearBlend:this.mLinearBlend
   };}
   private state(color=this.mColor):DrawState{return {clip:this.mClipRect.clone(),
-    color:color.clone(),mode:this.mDrawMode,linear:this.mLinearBlend};}
+    color:color.clone(),mode:this.mDrawMode,linear:this.mLinearBlend,nearest:this.mFastStretch};}
   Create():Graphics {const g=new Graphics(this.width,this.height,this.commands);Object.assign(g,this.snapshot());return g;}
   PushState():void{this.stack.push(this.snapshot());}
   PopState():void{const s=this.stack.pop();if(s)Object.assign(this,s);}

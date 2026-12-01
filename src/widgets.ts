@@ -24,7 +24,7 @@ export class WidgetContainer {
   Draw(_g:Graphics):void{}
   UpdateAll():void{this.mUpdateCnt++;this.Update();for(const w of [...this.mWidgets])if(w.mParent===this)w.UpdateAll();}
   DrawAll(g:Graphics):void{
-    this.Draw(g);for(const w of [...this.mWidgets]){
+    g.PushState();try{this.Draw(g);}finally{g.PopState();}for(const w of [...this.mWidgets]){
       if(w.mParent!==this||!w.mVisible)continue;
       g.PushState();try{g.Translate(w.mX,w.mY);if(w.mClip)g.ClipRect(0,0,w.mWidth,w.mHeight);w.DrawAll(g);}
       finally{g.PopState();}

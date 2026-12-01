@@ -1,0 +1,76 @@
+# PopLib Web
+
+TypeScript-first experimental compatibility layer for the supplied Team PopWork PopLib
+source, with a PixiJS v8 backend. Outputs JavaScript ESM and TypeScript declarations.
+This is an initial implementation, not a complete port.
+
+## 运行
+
+Requires Node.js 20+ and npm.
+
+```sh
+npm install
+npm test
+npm run dev
+```
+
+Open http://localhost:5173/ for the procedural sprite / widget demo.
+No original game assets are required. `npm run build` emits `dist/index.js` and
+`dist/index.d.ts`. The ZIP includes a built `dist/` snapshot so you can inspect the JS.
+PixiJS 8.23.0 and TypeScript 5.8.3 are pinned in package.json; run npm install to create
+the lockfile. The development server binds only to localhost.
+
+## Example
+
+```ts
+import * as PIXI from 'pixi.js';
+import { AppBase, PixiRenderer, Widget, Graphics, Color } from 'poplib-web';
+
+class Board extends Widget {
+  override Draw(g: Graphics) {
+    g.SetColor(new Color(0x78c4bb));
+    g.FillRect(0, 0, 120, 60);
+  }
+}
+
+const renderer = await PixiRenderer.create(PIXI, 640, 480);
+document.body.appendChild(renderer.canvas);
+const app = new AppBase(renderer);
+const board = new Board();
+board.Resize(0, 0, 640, 480);
+app.mWidgetManager.AddWidget(board);
+app.BindInput(renderer.canvas);
+app.Start();
+```
+
+Import from `./dist/index.js` when using the standalone files, or configure your
+bundler/package workspace for `poplib-web` imports.
+
+## Git
+
+The archive includes `.git/` with the `main` branch and initial commits.
+After extracting, run `git log --oneline` and `git status`. No remote is configured.
+To publish later after a license audit, add your own `origin` and push `main`.
+
+## Current boundaries
+
+- Core unit tests cover rectangles, colors, frame timing, graphics commands, widget
+  traversal, basic input and the fixed-step loop.
+- The Pixi adapter has a mock-object test, **not** a real GPU/browser integration test.
+  The build environment has no cached Pixi dependency; install it locally before running the demo.
+- Per-draw nearest/linear sampling, advanced clipping precision, text, MemoryImage,
+  resource parsing, audio, modal focus, keyboard, saving and full API parity are pending.
+- Rotation follows the supplied SDL backend's degree convention. Older SexyAppFramework
+  call sites may need a radians-to-degrees compatibility shim. Verify against WinFish.
+- Command batches are rebuilt each frame; optimize pooling/caching before heavy games.
+- The `SexyAppBase` export is an alias for `AppBase`, not a guarantee of old API compatibility.
+- No WinFish source or original game resources were used.
+- `private: true` prevents accidental npm publication. See `LICENSES/README.md` for
+  upstream acknowledgments and licensing caveats.
+
+See [architecture](docs/architecture.md) and [API inventory](docs/api-inventory.md).
+
+## Upstream acknowledgment
+
+This product includes portions of the PopCap Games Framework, © 2005-2009 PopCap Games, Inc.
+All rights reserved. (http://popcapframework.sourceforge.net/).
