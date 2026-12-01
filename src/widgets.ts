@@ -91,6 +91,7 @@ export class WidgetManager extends WidgetContainer {
   }
   MouseUp(x:number,y:number,count=1):boolean{
     const w=this.mLastDownWidget;this.mLastDownWidget=null;
+    this.hover(x,y);
     if(w){w.mIsDown=false;if(this.attached(w))w.MouseUp(...this.local(w,x,y),count);}
     this.hover(x,y);return !!w;
   }

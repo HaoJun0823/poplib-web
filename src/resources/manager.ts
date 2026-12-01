@@ -25,7 +25,7 @@ function anim(spec:ResourceSpec):AnimInfo|null{
   const info=new AnimInfo();info.mAnimType=types[mode];info.mFrameDelay=integer(a,'framedelay',1);
   const n=Math.max(integer(a,'rows',1),integer(a,'cols',1));
   info.mFrameMap=vector(a.framemap);info.mPerFrameDelay=vector(a.perframedelay);
-  if(info.mFrameMap.some(x=>x<0||x>=n))throw new Error('Frame map outside atlas');
+  if(info.mFrameMap.some(x=>x< -1||x>=n))throw new Error('Frame map outside atlas');
   info.Compute(n,integer(a,'begindelay',0),integer(a,'enddelay',0));return info;
 }
 const key=(kind:ResourceKind,id:string)=>kind+':'+id;

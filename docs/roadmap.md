@@ -16,3 +16,6 @@ v0.1.1 不代表原计划中完整资源导入的 v0.2.0 已完成。
 
 ## v0.2.0
 M2 resource core implemented and verified against the supplied example files. Real WinFish assets, browser GPU integration, full ImageFont layering and audio adapters remain open. Next: UI controls and remaining resource fidelity gaps.
+
+## v0.3.0
+Verified original game asset definitions with winfish-web. Classic title and selector integration uses new bitmap controls and AU SFX support. Continue classic fidelity before modern UI; full modal/keyboard, profile/save, Board, sound instances and module music remain open.

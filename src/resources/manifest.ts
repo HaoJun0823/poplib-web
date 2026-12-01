@@ -62,7 +62,15 @@ function parseXml(xml:string):Element{
       // Legacy PopCap flags may be present without a value.
       if(xml[pos]!=='='){el.attributes[key]='';continue;}
       pos++;space();const quote=xml[pos++];
-      if(quote!=='"'&&quote!=="'")fail('Expected quoted attribute');
+      if(quote!=='"'&&quote!=="'"){
+        pos--;const begin=pos;
+        while(pos<xml.length&&!/\s/.test(xml[pos])&&xml[pos]!=='>'&&!xml.startsWith('/>',pos)){
+          if('<"\'='.includes(xml[pos]))fail('Invalid unquoted attribute');
+          pos++;
+        }
+        if(pos===begin)fail('Expected attribute value');
+        el.attributes[key]=entities(xml.slice(begin,pos));continue;
+      }
       const end=xml.indexOf(quote,pos);if(end<0)fail('Unterminated attribute');
       const raw=xml.slice(pos,end);if(raw.includes('<'))fail('Invalid < in attribute');
       el.attributes[key]=entities(raw);pos=end+1;

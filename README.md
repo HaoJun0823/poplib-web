@@ -62,7 +62,8 @@ To publish later after a license audit, add your own `origin` and push `main`.
   The build environment has no cached Pixi dependency; install it locally before running the demo.
 - ResourceManager now parses original-style manifests, loads images, merges alpha masks,
   and reads the single-layer ImageFont descriptor dialect. See docs/resources.md.
-- Multi-layer fonts, scaling/tag selection, TGA/JPEG2000 decoding, audio playback,
+- Basic image controls and local OGG/AU sound loading have been added. AU mu-law is decoded to PCM WAV.
+- Multi-layer fonts, scaling/tag selection, TGA/JPEG2000 decoding, full audio playback validation,
   MemoryImage, modal focus, keyboard, saving, and full API parity are pending.
 - Per-draw nearest/linear sampling and advanced clipping precision still require fidelity tests.
 - Rotation follows the supplied SDL backend's degree convention. Older SexyAppFramework
@@ -75,7 +76,7 @@ To publish later after a license audit, add your own `origin` and push `main`.
 - `private: true` prevents accidental npm publication. See `LICENSES/README.md` for
   upstream acknowledgments and licensing caveats.
 
-See [architecture](docs/architecture.md) and [API inventory](docs/api-inventory.md).
+See [architecture](docs/architecture.md), [API inventory](docs/api-inventory.md), and [classic compatibility](docs/classic-compatibility.md).
 
 ## Upstream acknowledgment
 

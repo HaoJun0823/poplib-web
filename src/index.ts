@@ -10,3 +10,5 @@ export * from './resources/pixels.js';
 export * from './resources/imagefont.js';
 export * from './resources/manager.js';
 export * from './resources/browser.js';
+export * from './controls.js';
+export * from './resources/sound.js';

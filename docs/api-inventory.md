@@ -32,3 +32,6 @@
 ## v0.2.0
 - ResourceManifest, ResourceManager, ImageLoader, alpha masks and grid, single-layer ImageFont descriptor reader, DirectoryAssetSource.
 - See resources.md for supported syntax, native flags and browser fidelity limits.
+
+## v0.3.0
+Legacy unquoted XML attributes, -1 animation sentinels, ButtonWidget, DialogButton, HyperlinkWidget, ButtonListener, basic BrowserSoundManager and AU decoder. See classic-compatibility.md for scope.
