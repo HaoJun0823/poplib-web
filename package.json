@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./widget-order": {
+      "types": "./dist/widget-order.d.ts",
+      "import": "./dist/widget-order.js"
     }
   },
   "scripts": {

@@ -1,0 +1,3 @@
+# Native live widget order experiment
+
+Opt-in `WidgetManager.mNativeLiveOrder=true`; existing snapshot mode remains default. `widget-order.ts` is a dependency-free live sibling traversal and native ZOrder insertion primitive. Only the ordinary enabled, nonmodal update path is in scope; callbacks, modal flags, rendering, input and SafeDelete are not fully ported. Mutate children through WidgetContainer APIs, not by replacing or splicing `mWidgets`. WinFish uses the same package subpath `poplib-web/widget-order` for its experimental model projection. Run `node --test tests/native-live-widget-order.test.mjs` after build. See paired WinFish candidate report and native C++ oracle for the scoped verification.

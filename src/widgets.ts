@@ -1,28 +1,59 @@
 import {Graphics} from './graphics.js';
+import {LiveWidgetList} from './widget-order.js';
+type NativeFrame={updated:Set<WidgetContainer>;root?:WidgetContainer};
 import {Point,Rect} from './math.js';
 export class WidgetContainer {
   mWidgets:Widget[]=[];mParent:WidgetContainer|null=null;
   mX=0;mY=0;mWidth=0;mHeight=0;mClip=true;mDirty=true;mZOrder=0;mPriority=0;mUpdateCnt=0;
+  // Experimental, opt-in on the manager. Existing snapshot behavior stays
+  // unchanged; use operations below rather than mutating mWidgets directly.
+  mNativeLiveOrder=false;
+  private readonly live=new LiveWidgetList(this.mWidgets,w=>w.mZOrder);
+  private activeNativeFrame=false;
+  private attachedTo(root:WidgetContainer):boolean{
+    for(let p:WidgetContainer|null=this;p;p=p.mParent)if(p===root)return true;return false;
+  }
+  private nativeOrder():boolean{
+    for(let p:WidgetContainer|null=this;p;p=p.mParent)if(p.mNativeLiveOrder||p.activeNativeFrame)return true;
+    return false;
+  }
   GetRect():Rect{return new Rect(this.mX,this.mY,this.mWidth,this.mHeight);}
   GetAbsPos():Point{const p=this.mParent?.GetAbsPos()??new Point();return new Point(p.mX+this.mX,p.mY+this.mY);}
   AddWidget(w:Widget):void{
     for(let p:WidgetContainer|null=this;p;p=p.mParent)if(p===w)throw new Error('Widget cycle');
     if(w.mParent===this)return;
     w.mParent?.RemoveWidget(w);w.mParent=this;
-    const at=this.mWidgets.findIndex(x=>x.mZOrder>w.mZOrder);
-    if(at<0)this.mWidgets.push(w);else this.mWidgets.splice(at,0,w);
+    if(this.nativeOrder())this.live.add(w);
+    else{const at=this.mWidgets.findIndex(x=>x.mZOrder>w.mZOrder);
+      if(at<0)this.mWidgets.push(w);else this.mWidgets.splice(at,0,w);}
     this.MarkDirty();
   }
-  RemoveWidget(w:Widget):void{const i=this.mWidgets.indexOf(w);if(i>=0){this.mWidgets.splice(i,1);w.mParent=null;this.MarkDirty();}}
+  RemoveWidget(w:Widget):void{const i=this.mWidgets.indexOf(w);if(i>=0){this.live.remove(w);w.mParent=null;this.MarkDirty();}}
   HasWidget(w:Widget):boolean{return this.mWidgets.includes(w);}
   RemoveAllWidgets(_doDelete=false,recursive=false):void{for(const w of [...this.mWidgets]){if(recursive)w.RemoveAllWidgets(false,true);this.RemoveWidget(w);}}
-  BringToFront(w:Widget):void{if(this.HasWidget(w)){this.mWidgets.splice(this.mWidgets.indexOf(w),1);this.mWidgets.push(w);}}
-  BringToBack(w:Widget):void{if(this.HasWidget(w)){this.mWidgets.splice(this.mWidgets.indexOf(w),1);this.mWidgets.unshift(w);}}
+  BringToFront(w:Widget):void{if(this.HasWidget(w)){
+    if(this.nativeOrder())this.live.front(w);else{this.mWidgets.splice(this.mWidgets.indexOf(w),1);this.mWidgets.push(w);}
+  }}
+  BringToBack(w:Widget):void{if(this.HasWidget(w)){
+    if(this.nativeOrder())this.live.back(w);else{this.mWidgets.splice(this.mWidgets.indexOf(w),1);this.mWidgets.unshift(w);}
+  }}
+  PutBehind(w:Widget,ref:Widget):void{this.live.behind(w,ref);this.MarkDirty();}
+  PutInfront(w:Widget,ref:Widget):void{this.live.infront(w,ref);this.MarkDirty();}
   MarkDirty():void{this.mDirty=true;this.mParent?.MarkDirty();}
   Update():void{}
   UpdateF(_frac:number):void{}
   Draw(_g:Graphics):void{}
-  UpdateAll():void{this.mUpdateCnt++;this.Update();for(const w of [...this.mWidgets])if(w.mParent===this)w.UpdateAll();}
+  UpdateAll(frame?:NativeFrame):void{
+    if(!frame&&!this.nativeOrder()){
+      this.mUpdateCnt++;this.Update();for(const w of [...this.mWidgets])if(w.mParent===this)w.UpdateAll();return;
+    }
+    const context:NativeFrame=frame??{updated:new Set<WidgetContainer>(),root:this};
+    // A moved widget can be revisited, including its subtree, but its
+    // own Update is called only once in this manager frame.
+    if(!context.updated.has(this)){context.updated.add(this);this.mUpdateCnt++;this.Update();}
+    this.activeNativeFrame=true;
+    try{this.live.visit(w=>{if(w.mParent===this&&(!context.root||w.attachedTo(context.root)))w.UpdateAll(context);});}finally{this.activeNativeFrame=false;}
+  }
   DrawAll(g:Graphics):void{
     g.PushState();try{this.Draw(g);}finally{g.PopState();}for(const w of [...this.mWidgets]){
       if(w.mParent!==this||!w.mVisible)continue;
