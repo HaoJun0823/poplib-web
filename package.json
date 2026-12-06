@@ -14,6 +14,10 @@
     "./widget-order": {
       "types": "./dist/widget-order.d.ts",
       "import": "./dist/widget-order.js"
+    },
+    "./pointer-capture": {
+      "types": "./dist/pointer-capture.d.ts",
+      "import": "./dist/pointer-capture.js"
     }
   },
   "scripts": {

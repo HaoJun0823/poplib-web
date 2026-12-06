@@ -36,15 +36,36 @@ export class AppBase {
   Stop():void{if(this.raf!==null)cancelAnimationFrame(this.raf);this.raf=null;this.ResetTiming();}
   BindInput(canvas:HTMLCanvasElement):void{
     this.detachInput?.();canvas.style.touchAction='none';
-    const wm=this.mWidgetManager;let pointer:number|null=null;
+    const wm=this.mWidgetManager;let pointer:number|null=null,nativeButtons=0;
     const pos=(e:PointerEvent):[number,number]=>{const r=canvas.getBoundingClientRect();
       return [(e.clientX-r.left)*this.mWidth/r.width,(e.clientY-r.top)*this.mHeight/r.height];};
-    const down=(e:PointerEvent)=>{if(pointer!==null||e.button!==0)return;pointer=e.pointerId;canvas.setPointerCapture(e.pointerId);wm.MouseDown(...pos(e),1);};
-    const move=(e:PointerEvent)=>{if(pointer===null||pointer===e.pointerId)wm.MouseMove(...pos(e));};
-    const up=(e:PointerEvent)=>{if(pointer!==e.pointerId)return;pointer=null;wm.MouseUp(...pos(e),1);};
-    const cancel=(e:PointerEvent)=>{if(pointer!==e.pointerId)return;pointer=null;wm.CancelPointer();};
+    const syncButtons=(e:PointerEvent)=>{
+      const next=e.buttons&7,at=pos(e),before=nativeButtons;nativeButtons=next;
+      for(const [mask,count] of [[1,1],[2,-1],[4,3]] as const)
+        if((before&mask)&&!(next&mask))wm.MouseUp(...at,count);
+      for(const [mask,count] of [[1,1],[2,-1],[4,3]] as const)
+        if(!(before&mask)&&(next&mask))wm.MouseDown(...at,count);
+    };
+    const down=(e:PointerEvent)=>{
+      if(wm.mNativeCapture){
+        if(pointer!==null&&pointer!==e.pointerId)return;
+        pointer=e.pointerId;canvas.setPointerCapture(e.pointerId);syncButtons(e);return;
+      }
+      if(pointer!==null||e.button!==0)return;pointer=e.pointerId;canvas.setPointerCapture(e.pointerId);wm.MouseDown(...pos(e),1);
+    };
+    const move=(e:PointerEvent)=>{
+      if(pointer!==null&&pointer!==e.pointerId)return;
+      if(wm.mNativeCapture&&pointer===e.pointerId)syncButtons(e);
+      wm.MouseMove(...pos(e));
+    };
+    const up=(e:PointerEvent)=>{
+      if(pointer!==e.pointerId)return;
+      if(wm.mNativeCapture){syncButtons(e);if(!nativeButtons)pointer=null;return;}
+      nativeButtons=0;pointer=null;wm.MouseUp(...pos(e),1);
+    };
+    const cancel=(e:PointerEvent)=>{if(pointer!==e.pointerId)return;pointer=null;nativeButtons=0;wm.CancelPointer();};
     const leave=()=>wm.MouseExit();
-    const blur=()=>{const captured=pointer;pointer=null;wm.CancelPointer();if(captured!==null&&canvas.hasPointerCapture?.(captured))try{canvas.releasePointerCapture(captured);}catch{}};
+    const blur=()=>{const captured=pointer;pointer=null;nativeButtons=0;wm.CancelPointer();if(captured!==null&&canvas.hasPointerCapture?.(captured))try{canvas.releasePointerCapture(captured);}catch{}};
     globalThis.window?.addEventListener('blur',blur);
     canvas.addEventListener('pointerdown',down);canvas.addEventListener('pointermove',move);canvas.addEventListener('pointerup',up);
     canvas.addEventListener('pointercancel',cancel);canvas.addEventListener('lostpointercapture',cancel);canvas.addEventListener('pointerleave',leave);

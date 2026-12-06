@@ -1,4 +1,5 @@
 import {Graphics} from './graphics.js';
+import {NativePointerCapture} from './pointer-capture.js';
 import {LiveWidgetList} from './widget-order.js';
 type NativeFrame={updated:Set<WidgetContainer>;root?:WidgetContainer};
 import {Point,Rect} from './math.js';
@@ -27,8 +28,13 @@ export class WidgetContainer {
     else{const at=this.mWidgets.findIndex(x=>x.mZOrder>w.mZOrder);
       if(at<0)this.mWidgets.push(w);else this.mWidgets.splice(at,0,w);}
     this.MarkDirty();
+    this.GetManager()?.RehupNativeMouse();
   }
-  RemoveWidget(w:Widget):void{const i=this.mWidgets.indexOf(w);if(i>=0){this.live.remove(w);w.mParent=null;this.MarkDirty();}}
+  RemoveWidget(w:Widget):void{if(this.mWidgets.includes(w)){
+    const manager=this.GetManager();if(manager?.mNativeCapture)manager.releaseRemovedTree(w);
+    if(w.mParent===this){this.live.remove(w);w.mParent=null;this.MarkDirty();}
+  }}
+  GetManager():WidgetManager|null{for(let p:WidgetContainer|null=this;p;p=p.mParent)if(p instanceof WidgetManager)return p;return null;}
   HasWidget(w:Widget):boolean{return this.mWidgets.includes(w);}
   RemoveAllWidgets(_doDelete=false,recursive=false):void{for(const w of [...this.mWidgets]){if(recursive)w.RemoveAllWidgets(false,true);this.RemoveWidget(w);}}
   BringToFront(w:Widget):void{if(this.HasWidget(w)){
@@ -65,8 +71,9 @@ export class WidgetContainer {
 }
 export class Widget extends WidgetContainer {
   mVisible=true;mMouseVisible=true;mDisabled=false;mHasFocus=false;mIsDown=false;mIsOver=false;
-  SetVisible(v:boolean):void{this.mVisible=v;this.MarkDirty();}
-  SetDisabled(v:boolean):void{this.mDisabled=v;this.MarkDirty();}
+  mMouseInsets={left:0,top:0,right:0,bottom:0};
+  SetVisible(v:boolean):void{this.mVisible=v;this.MarkDirty();this.GetManager()?.RehupNativeMouse();}
+  SetDisabled(v:boolean):void{this.mDisabled=v;if(v)this.GetManager()?.mNativeCapture?.disable(this);this.MarkDirty();}
   Resize(r:Rect):void;
   Resize(x:number,y:number,w:number,h:number):void;
   Resize(x:number|Rect,y?:number,w?:number,h?:number):void{
@@ -85,11 +92,46 @@ export class Widget extends WidgetContainer {
   MouseUp(_x:number,_y:number,_count=1):void{}
   MouseDrag(_x:number,_y:number):void{}
   MouseWheel(_delta:number):void{}
+  RemovedFromManager(_manager:WidgetManager):void{}
 }
 export class WidgetManager extends WidgetContainer {
   mOverWidget:Widget|null=null;mLastDownWidget:Widget|null=null;
+  mNativeCapture:NativePointerCapture<Widget>|null=null;
+  EnableNativeCapture(enabled:boolean):void{
+    if(enabled===!!this.mNativeCapture)return;
+    this.CancelPointer();
+    this.mNativeCapture=enabled?new NativePointerCapture<Widget>({
+      hit:(x,y)=>{const ref=this.GetWidgetAt(x,y);if(!ref)return undefined;const [localX,localY]=this.local(ref,x,y);return {ref,localX,localY};},
+      local:(ref,x,y)=>this.local(ref,x,y),
+      enter:w=>{w.mIsOver=true;w.MouseEnter();},leave:w=>{w.mIsOver=false;w.MouseLeave();},
+      move:(w,x,y)=>w.MouseMove(x,y),drag:(w,x,y)=>w.MouseDrag(x,y),
+      down:(w,x,y,c)=>{w.mIsDown=true;w.MouseDown(x,y,c);},
+      up:(w,x,y,c)=>{w.mIsDown=false;w.MouseUp(x,y,c);}
+    }):null;
+    this.mOverWidget=null;this.mLastDownWidget=null;this.syncCapture();
+  }
+  // A projected child has already received DisableWidget's synthetic
+  // release in its own receiver tree. Drop only the outer proxy capture.
+  ReleaseProjectedCapture(proxy:Widget){
+    const p=this.mNativeCapture;if(p?.captured===proxy){proxy.mIsDown=false;p.captured=null;p.buttons=0;this.syncCapture();}
+  }
+  RehupNativeMouse(){this.mNativeCapture?.rehup();this.syncCapture();}
+  private syncCapture(){if(this.mNativeCapture){this.mOverWidget=this.mNativeCapture.over;this.mLastDownWidget=this.mNativeCapture.captured;}}
+  releaseRemovedTree(w:Widget){for(const child of [...w.mWidgets])if(child.mParent===w)this.releaseRemovedTree(child);this.mNativeCapture?.disable(w);w.RemovedFromManager(this);this.syncCapture();}
   constructor(width:number,height:number){super();this.mWidth=width;this.mHeight=height;}
   GetWidgetAt(x:number,y:number):Widget|null{
+    if(this.mNativeCapture){
+      const search=(c:WidgetContainer,lx:number,ly:number):Widget|null=>{
+        for(let i=c.mWidgets.length-1;i>=0;i--){
+          const w=c.mWidgets[i];if(!w.mVisible)continue;
+          const a=lx-w.mX,b=ly-w.mY,child=search(w,a,b);if(child)return child;
+          const m=w.mMouseInsets;
+          if(w.mMouseVisible&&a>=m.left&&b>=m.top&&a<w.mWidth-m.right&&b<w.mHeight-m.bottom&&w.IsPointVisible(a,b))return w;
+        }
+        return null;
+      };
+      const w=search(this,x,y);return w&&!w.mDisabled?w:null;
+    }
     if(!new Rect(0,0,this.mWidth,this.mHeight).Contains(x,y))return null;
     const search=(c:WidgetContainer,lx:number,ly:number):Widget|null=>{
       for(let i=c.mWidgets.length-1;i>=0;i--){
@@ -110,6 +152,7 @@ export class WidgetManager extends WidgetContainer {
     return w;
   }
   MouseMove(x:number,y:number):boolean{
+    if(this.mNativeCapture){this.mNativeCapture.move(x,y);this.syncCapture();return true;}
     const w=this.hover(x,y);
     if(this.mLastDownWidget&&this.attached(this.mLastDownWidget)){
       const down=this.mLastDownWidget;down.MouseDrag(...this.local(down,x,y));return true;
@@ -117,17 +160,19 @@ export class WidgetManager extends WidgetContainer {
     if(w)w.MouseMove(...this.local(w,x,y));return !!w;
   }
   MouseDown(x:number,y:number,count=1):boolean{
+    if(this.mNativeCapture){this.mNativeCapture.down(x,y,count);this.syncCapture();return true;}
     const w=this.hover(x,y);this.mLastDownWidget=w;
     if(w){w.mIsDown=true;w.MouseDown(...this.local(w,x,y),count);}return !!w;
   }
   MouseUp(x:number,y:number,count=1):boolean{
+    if(this.mNativeCapture){this.mNativeCapture.up(x,y,count);this.syncCapture();return true;}
     const w=this.mLastDownWidget;this.mLastDownWidget=null;
     this.hover(x,y);
     if(w){w.mIsDown=false;if(this.attached(w))w.MouseUp(...this.local(w,x,y),count);}
     this.hover(x,y);return !!w;
   }
-  MouseExit():void{if(this.mOverWidget){this.mOverWidget.mIsOver=false;this.mOverWidget.MouseLeave();this.mOverWidget=null;}}
-  CancelPointer():void{if(this.mLastDownWidget)this.mLastDownWidget.mIsDown=false;this.mLastDownWidget=null;this.MouseExit();}
-  UpdateFrame():boolean{this.UpdateAll();return true;}
+  MouseExit():void{if(this.mNativeCapture){this.mNativeCapture.exit();this.syncCapture();return;}if(this.mOverWidget){this.mOverWidget.mIsOver=false;this.mOverWidget.MouseLeave();this.mOverWidget=null;}}
+  CancelPointer():void{if(this.mNativeCapture){this.mNativeCapture.cancel();this.syncCapture();return;}if(this.mLastDownWidget)this.mLastDownWidget.mIsDown=false;this.mLastDownWidget=null;this.MouseExit();}
+  UpdateFrame():boolean{this.UpdateAll();if(this.mNativeCapture){this.mNativeCapture.rehup();this.syncCapture();}return true;}
   DrawWidgetsTo(g:Graphics):void{this.DrawAll(g);}
 }
