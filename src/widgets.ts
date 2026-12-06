@@ -140,6 +140,9 @@ export class Widget extends WidgetContainer {
   Width():number{return this.mWidth;}Height():number{return this.mHeight;}
   Contains(x:number,y:number):boolean{return this.GetRect().Contains(x,y);}
   IsPointVisible(x:number,y:number):boolean{return new Rect(0,0,this.mWidth,this.mHeight).Contains(x,y);}
+  // Host projection hook: a source sibling represented inside the
+  // parent may precede a nested UI child in the original hit order.
+  NativeChildHitOverride(_child:Widget,_x:number,_y:number):boolean{return false;}
   MouseEnter():void{} MouseLeave():void{}
   MouseMove(_x:number,_y:number):void{}
   MouseDown(_x:number,_y:number,_count:number):void{}
@@ -273,9 +276,11 @@ export class WidgetManager extends WidgetContainer {
         let cur=getModFlags(flags,w.mWidgetFlagsMod);
         if(below)cur=getModFlags(cur,this.mBelowModalFlagsMod);
         if((cur&WF.ALLOW_MOUSE)&&w.mVisible){
-          const a=lx-w.mX,b=ly-w.mY,child=search(w,a,b,cur);if(child)return child;
+          const a=lx-w.mX,b=ly-w.mY,child=search(w,a,b,cur);
+          if(child&&!w.NativeChildHitOverride(child,a,b))return child;
           const m=w.mMouseInsets;
           if(w.mMouseVisible&&a>=m.left&&b>=m.top&&a<w.mWidth-m.right&&b<w.mHeight-m.bottom&&w.IsPointVisible(a,b))return w;
+          if(child)return child;
         }
         below=below||w===this.mBaseModalWidget;
       }
