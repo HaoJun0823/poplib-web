@@ -4,6 +4,7 @@ export * from './graphics.js';
 export * from './widgets.js';
 export * from './widget-order.js';
 export * from './pointer-capture.js';
+export * from './modal-flags.js';
 export * from './app.js';
 export * from './pixi.js';
 export * from './font.js';

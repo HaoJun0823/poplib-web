@@ -66,6 +66,15 @@ export class NativePointerCapture<T>{
   if(this.over===ref)this.leave();
   if(this.captured===ref){this.captured=null;this.release(ref,this.buttons);this.buttons=0;}
  }
+ // SetBaseModal releases hover and capture independently, without
+ // disturbing physical buttons or an unrelated hovered widget.
+ restrict(under:(ref:T)=>boolean){
+  if(this.over!==null&&under(this.over))this.leave();
+  if(this.captured!==null&&under(this.captured)){
+   const ref=this.captured,buttons=this.buttons;this.buttons=0;this.captured=null;
+   this.release(ref,buttons);
+  }
+ }
  // Native synthetic release leaves actual hardware state unchanged.
  releaseAll(){const ref=this.captured;if(ref!==null&&this.buttons){this.release(ref,this.buttons);this.buttons=0;this.captured=null;}}
  // Browser focus loss/cancellation has no further physical release event.

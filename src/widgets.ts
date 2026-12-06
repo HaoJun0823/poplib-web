@@ -1,7 +1,9 @@
 import {Graphics} from './graphics.js';
 import {NativePointerCapture} from './pointer-capture.js';
 import {LiveWidgetList} from './widget-order.js';
-type NativeFrame={updated:Set<WidgetContainer>;root?:WidgetContainer};
+import {WidgetFlags as WF,ModalFlags,getModFlags,noFlagsMod,defaultWidgetFlags,defaultBelowModalFlags,type FlagsMod} from './modal-flags.js';
+type NativeFrame={updated:Set<WidgetContainer>;root?:WidgetContainer;modal?:ModalFlags};
+interface PreModalInfo {base:Widget;prevBase:Widget|null;prevFocus:Widget|null;prevMod:FlagsMod}
 import {Point,Rect} from './math.js';
 export class WidgetContainer {
   mWidgets:Widget[]=[];mParent:WidgetContainer|null=null;
@@ -9,6 +11,7 @@ export class WidgetContainer {
   // Experimental, opt-in on the manager. Existing snapshot behavior stays
   // unchanged; use operations below rather than mutating mWidgets directly.
   mNativeLiveOrder=false;
+  mWidgetFlagsMod:FlagsMod=noFlagsMod();
   private readonly live=new LiveWidgetList(this.mWidgets,w=>w.mZOrder);
   private activeNativeFrame=false;
   private attachedTo(root:WidgetContainer):boolean{
@@ -50,6 +53,7 @@ export class WidgetContainer {
   UpdateF(_frac:number):void{}
   Draw(_g:Graphics):void{}
   UpdateAll(frame?:NativeFrame):void{
+    if(frame?.modal){this.UpdateModalAll(frame,frame.modal);return;}
     if(!frame&&!this.nativeOrder()){
       this.mUpdateCnt++;this.Update();for(const w of [...this.mWidgets])if(w.mParent===this)w.UpdateAll();return;
     }
@@ -59,6 +63,45 @@ export class WidgetContainer {
     if(!context.updated.has(this)){context.updated.add(this);this.mUpdateCnt++;this.Update();}
     this.activeNativeFrame=true;
     try{this.live.visit(w=>{if(w.mParent===this&&(!context.root||w.attachedTo(context.root)))w.UpdateAll(context);});}finally{this.activeNativeFrame=false;}
+  }
+  // A modal frame still visits children whose parent UPDATE is masked.
+  // mIsOver is a traversal latch shared with siblings, not a scoped bit.
+  private UpdateModalAll(frame:NativeFrame,flags:ModalFlags):void{
+    flags.scope(this.mWidgetFlagsMod,()=>{
+      if(flags.GetFlags()&WF.MARK_DIRTY)this.MarkDirty();
+      const manager=this.GetManager();if(!manager)return;
+      if((flags.GetFlags()&WF.UPDATE)&&!frame.updated.has(this)){
+        frame.updated.add(this);this.mUpdateCnt++;this.Update();
+      }
+      this.activeNativeFrame=true;
+      try{this.live.visit(w=>{
+        if(w.mParent!==this||!w.attachedTo(manager))return;
+        if(w===manager.mBaseModalWidget)flags.mIsOver=true;
+        w.UpdateAll(frame);
+      });}finally{this.activeNativeFrame=false;}
+    });
+  }
+  UpdateFAll(flags:ModalFlags,frac:number):void{
+    flags.scope(this.mWidgetFlagsMod,()=>{
+      if(flags.GetFlags()&WF.UPDATE)this.UpdateF(frac);
+      const manager=this.GetManager();if(!manager)return;
+      this.live.visit(w=>{if(w.mParent!==this)return;if(w===manager.mBaseModalWidget)flags.mIsOver=true;w.UpdateFAll(flags,frac);});
+    });
+  }
+  DrawModalAll(g:Graphics,flags:ModalFlags):void{
+    flags.scope(this.mWidgetFlagsMod,()=>{
+      g.PushState();try{
+        if(this.mClip&&(flags.GetFlags()&WF.CLIP))g.ClipRect(0,0,this.mWidth,this.mHeight);
+        if(flags.GetFlags()&WF.DRAW){g.PushState();try{this.Draw(g);}finally{g.PopState();}}
+        const manager=this.GetManager();
+        for(const w of [...this.mWidgets]){
+          if(w.mParent!==this||!w.mVisible)continue;
+          if(w===manager?.mBaseModalWidget)flags.mIsOver=true;
+          g.PushState();try{g.Translate(w.mX,w.mY);w.DrawModalAll(g,flags);}finally{g.PopState();}
+          w.mDirty=false;
+        }
+      }finally{g.PopState();}
+    });
   }
   DrawAll(g:Graphics):void{
     g.PushState();try{this.Draw(g);}finally{g.PopState();}for(const w of [...this.mWidgets]){
@@ -72,8 +115,19 @@ export class WidgetContainer {
 export class Widget extends WidgetContainer {
   mVisible=true;mMouseVisible=true;mDisabled=false;mHasFocus=false;mIsDown=false;mIsOver=false;
   mMouseInsets={left:0,top:0,right:0,bottom:0};
+  mWantsFocus=false;
+  WantsFocus():boolean{return this.mWantsFocus;}
+  GotFocus():void{this.mHasFocus=true;}
+  LostFocus():void{this.mHasFocus=false;}
+  KeyDown(_key:number):void{} KeyUp(_key:number):void{} KeyChar(_char:string):void{}
   SetVisible(v:boolean):void{this.mVisible=v;this.MarkDirty();this.GetManager()?.RehupNativeMouse();}
-  SetDisabled(v:boolean):void{this.mDisabled=v;if(v)this.GetManager()?.mNativeCapture?.disable(this);this.MarkDirty();}
+  SetDisabled(v:boolean):void{
+    const manager=this.GetManager();
+    if(manager?.mNativeModal&&this.mDisabled===v)return;
+    this.mDisabled=v;if(v)manager?.DisableWidget(this);this.MarkDirty();
+    if(!v&&manager?.mNativeModal&&manager.mNativeCapture&&this.Contains(manager.mNativeCapture.x,manager.mNativeCapture.y))
+      manager.mNativeCapture.position(manager.mNativeCapture.x,manager.mNativeCapture.y);
+  }
   Resize(r:Rect):void;
   Resize(x:number,y:number,w:number,h:number):void;
   Resize(x:number|Rect,y?:number,w?:number,h?:number):void{
@@ -97,6 +151,90 @@ export class Widget extends WidgetContainer {
 export class WidgetManager extends WidgetContainer {
   mOverWidget:Widget|null=null;mLastDownWidget:Widget|null=null;
   mNativeCapture:NativePointerCapture<Widget>|null=null;
+  mNativeModal=false;mHasFocus=true;mFocusWidget:Widget|null=null;
+  mBaseModalWidget:Widget|null=null;mWidgetFlags=defaultWidgetFlags;
+  mBelowModalFlagsMod:FlagsMod=noFlagsMod();
+  mDefaultBelowModalFlagsMod:FlagsMod=defaultBelowModalFlags();
+  mLostFocusFlagsMod:FlagsMod=noFlagsMod();
+  mPreModalInfoList:PreModalInfo[]=[];
+  mKeyDown:boolean[]=Array(255).fill(false);
+  mDefaultTab:Widget|null=null;
+  private oldLiveOrder=false;
+  EnableNativeModal(enabled:boolean):void{
+    if(enabled===this.mNativeModal)return;
+    if(enabled){
+      this.EnableNativeCapture(true);this.oldLiveOrder=this.mNativeLiveOrder;this.mNativeLiveOrder=true;
+      this.mNativeModal=true;this.mHasFocus=true;
+    }else{
+      this.SetBaseModal(null,noFlagsMod());this.mPreModalInfoList=[];this.SetFocus(null);
+      this.mKeyDown.fill(false);this.mNativeModal=false;this.mNativeLiveOrder=this.oldLiveOrder;
+    }
+  }
+  GetWidgetFlags():number{return this.mHasFocus?this.mWidgetFlags:getModFlags(this.mWidgetFlags,this.mLostFocusFlagsMod);}
+  InitModalFlags():ModalFlags{
+    const over=this.GetWidgetFlags();return new ModalFlags(over,getModFlags(over,this.mBelowModalFlagsMod),this.mBaseModalWidget===null);
+  }
+  IsBelow(first:Widget,second:Widget|null):boolean{
+    // Source IsBelowHelper: preorder tree traversal; first identity wins.
+    const search=(c:WidgetContainer):boolean|undefined=>{
+      for(const w of c.mWidgets){
+        if(w===first)return true;if(w===second)return false;
+        const child=search(w);if(child!==undefined)return child;
+      }
+      return undefined;
+    };
+    return search(this)??false;
+  }
+  SetBaseModal(base:Widget|null,mod:FlagsMod):void{
+    this.mBaseModalWidget=base;this.mBelowModalFlagsMod={...mod};
+    if(mod.mRemoveFlags&WF.ALLOW_MOUSE)this.mNativeCapture?.restrict(w=>this.IsBelow(w,base));
+    if(this.mFocusWidget&&(mod.mRemoveFlags&WF.ALLOW_FOCUS)&&this.IsBelow(this.mFocusWidget,base)){
+      const old=this.mFocusWidget;this.mFocusWidget=null;old.LostFocus();
+    }
+    this.syncCapture();
+  }
+  AddBaseModal(base:Widget,mod:FlagsMod=this.mDefaultBelowModalFlagsMod):void{
+    if(!this.mNativeModal)return;
+    this.mPreModalInfoList.push({base,prevBase:this.mBaseModalWidget,prevFocus:this.mFocusWidget,prevMod:{...this.mBelowModalFlagsMod}});
+    this.SetBaseModal(base,mod);
+  }
+  RemoveBaseModal(base:Widget):void{
+    if(!this.mNativeModal)return;
+    let first=true;
+    while(this.mPreModalInfoList.length){
+      const info=this.mPreModalInfoList.at(-1)!;
+      if(first&&info.base!==base)return;
+      const done=info.prevBase!==null||this.mPreModalInfoList.length===1;
+      this.SetBaseModal(info.prevBase,info.prevMod);
+      if(this.mFocusWidget===null){this.mFocusWidget=info.prevFocus;this.mFocusWidget?.GotFocus();}
+      this.mPreModalInfoList.pop();
+      if(done)break;first=false;
+    }
+  }
+  SetFocus(w:Widget|null):void{
+    if(w===this.mFocusWidget)return;
+    this.mFocusWidget?.LostFocus();
+    this.mFocusWidget=w&&this.attached(w)?w:null;
+    if(this.mHasFocus)this.mFocusWidget?.GotFocus();
+  }
+  GotFocus():void{if(!this.mHasFocus){this.mHasFocus=true;this.mFocusWidget?.GotFocus();}}
+  LostFocus():void{
+    if(!this.mHasFocus)return;
+    if(this.mNativeCapture)this.mNativeCapture.actual=0;
+    for(let k=0;k<255;k++)if(this.mKeyDown[k])this.KeyUp(k);
+    this.mHasFocus=false;this.mFocusWidget?.LostFocus();
+  }
+  KeyDown(key:number):void{if(key>=0&&key<255)this.mKeyDown[key]=true;this.mFocusWidget?.KeyDown(key);}
+  KeyUp(key:number):void{if(key>=0&&key<255)this.mKeyDown[key]=false;if(key!==9||!this.mKeyDown[17])this.mFocusWidget?.KeyUp(key);}
+  KeyChar(char:string):void{if(char==='\t'&&this.mKeyDown[17])this.mDefaultTab?.KeyChar(char);else this.mFocusWidget?.KeyChar(char);}
+  DisableWidget(w:Widget):void{
+    this.mNativeCapture?.disable(w);
+    if(this.mNativeModal){
+      if(this.mFocusWidget===w){this.mFocusWidget=null;w.LostFocus();}
+      if(this.mBaseModalWidget===w)this.mBaseModalWidget=null;
+    }
+    this.syncCapture();
+  }
   EnableNativeCapture(enabled:boolean):void{
     if(enabled===!!this.mNativeCapture)return;
     this.CancelPointer();
@@ -105,7 +243,7 @@ export class WidgetManager extends WidgetContainer {
       local:(ref,x,y)=>this.local(ref,x,y),
       enter:w=>{w.mIsOver=true;w.MouseEnter();},leave:w=>{w.mIsOver=false;w.MouseLeave();},
       move:(w,x,y)=>w.MouseMove(x,y),drag:(w,x,y)=>w.MouseDrag(x,y),
-      down:(w,x,y,c)=>{w.mIsDown=true;w.MouseDown(x,y,c);},
+      down:(w,x,y,c)=>{if(this.mNativeModal&&w.WantsFocus())this.SetFocus(w);w.mIsDown=true;w.MouseDown(x,y,c);},
       up:(w,x,y,c)=>{w.mIsDown=false;w.MouseUp(x,y,c);}
     }):null;
     this.mOverWidget=null;this.mLastDownWidget=null;this.syncCapture();
@@ -117,9 +255,36 @@ export class WidgetManager extends WidgetContainer {
   }
   RehupNativeMouse(){this.mNativeCapture?.rehup();this.syncCapture();}
   private syncCapture(){if(this.mNativeCapture){this.mOverWidget=this.mNativeCapture.over;this.mLastDownWidget=this.mNativeCapture.captured;}}
-  releaseRemovedTree(w:Widget){for(const child of [...w.mWidgets])if(child.mParent===w)this.releaseRemovedTree(child);this.mNativeCapture?.disable(w);w.RemovedFromManager(this);this.syncCapture();}
+  releaseRemovedTree(w:Widget){
+    for(const child of [...w.mWidgets])if(child.mParent===w)this.releaseRemovedTree(child);
+    this.DisableWidget(w);
+    if(this.mNativeModal)for(const info of this.mPreModalInfoList){
+      if(info.prevBase===w)info.prevBase=null;if(info.prevFocus===w)info.prevFocus=null;
+    }
+    w.RemovedFromManager(this);this.syncCapture();
+  }
   constructor(width:number,height:number){super();this.mWidth=width;this.mHeight=height;}
+  GetAnyWidgetAt(x:number,y:number):Widget|null{
+    if(!this.mNativeModal)return this.GetWidgetAt(x,y);
+    const search=(c:WidgetContainer,lx:number,ly:number,flags:number):Widget|null=>{
+      let below=false;flags=getModFlags(flags,c.mWidgetFlagsMod);
+      for(let i=c.mWidgets.length-1;i>=0;i--){
+        const w=c.mWidgets[i];
+        let cur=getModFlags(flags,w.mWidgetFlagsMod);
+        if(below)cur=getModFlags(cur,this.mBelowModalFlagsMod);
+        if((cur&WF.ALLOW_MOUSE)&&w.mVisible){
+          const a=lx-w.mX,b=ly-w.mY,child=search(w,a,b,cur);if(child)return child;
+          const m=w.mMouseInsets;
+          if(w.mMouseVisible&&a>=m.left&&b>=m.top&&a<w.mWidth-m.right&&b<w.mHeight-m.bottom&&w.IsPointVisible(a,b))return w;
+        }
+        below=below||w===this.mBaseModalWidget;
+      }
+      return null;
+    };
+    return search(this,x,y,this.GetWidgetFlags());
+  }
   GetWidgetAt(x:number,y:number):Widget|null{
+    if(this.mNativeModal){const w=this.GetAnyWidgetAt(x,y);return w&&!w.mDisabled?w:null;}
     if(this.mNativeCapture){
       const search=(c:WidgetContainer,lx:number,ly:number):Widget|null=>{
         for(let i=c.mWidgets.length-1;i>=0;i--){
@@ -173,6 +338,26 @@ export class WidgetManager extends WidgetContainer {
   }
   MouseExit():void{if(this.mNativeCapture){this.mNativeCapture.exit();this.syncCapture();return;}if(this.mOverWidget){this.mOverWidget.mIsOver=false;this.mOverWidget.MouseLeave();this.mOverWidget=null;}}
   CancelPointer():void{if(this.mNativeCapture){this.mNativeCapture.cancel();this.syncCapture();return;}if(this.mLastDownWidget)this.mLastDownWidget.mIsDown=false;this.mLastDownWidget=null;this.MouseExit();}
-  UpdateFrame():boolean{this.UpdateAll();if(this.mNativeCapture){this.mNativeCapture.rehup();this.syncCapture();}return true;}
-  DrawWidgetsTo(g:Graphics):void{this.DrawAll(g);}
+  UpdateFrame():boolean{
+    if(this.mNativeModal){
+      const flags=this.InitModalFlags();this.mUpdateCnt++;
+      this.UpdateAll({root:this,updated:new Set([this]),modal:flags});
+      return this.mDirty;
+    }
+    this.UpdateAll();if(this.mNativeCapture){this.mNativeCapture.rehup();this.syncCapture();}return true;
+  }
+  UpdateFrameF(frac:number):boolean{if(this.mNativeModal)this.UpdateFAll(this.InitModalFlags(),frac);return this.mDirty;}
+  DrawWidgetsTo(g:Graphics):void{
+    if(!this.mNativeModal){this.DrawAll(g);return;}
+    // Browser is a full repaint: source DrawScreen's top-level modal
+    // boundary, without dirty-rect/DDImage/deferred-overlay rendering.
+    const flags=this.InitModalFlags();
+    for(const w of [...this.mWidgets]){
+      if(w.mParent!==this)continue;
+      if(w===this.mBaseModalWidget)flags.mIsOver=true;
+      if(!w.mVisible)continue;
+      g.PushState();try{g.Translate(w.mX,w.mY);w.DrawModalAll(g,flags);}finally{g.PopState();}
+      w.mDirty=false;
+    }
+  }
 }

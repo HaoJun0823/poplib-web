@@ -70,7 +70,8 @@ export class ButtonWidget extends Widget {
   override MouseMove(x:number,y:number):void{this.mButtonListener.ButtonMouseMove?.(this.mId,x,y);}
   override MouseDown(_x:number,_y:number,count:number):void{if(!this.mDisabled)this.mButtonListener.ButtonPress?.(this.mId,count);this.MarkDirty();}
   override MouseUp(x:number,y:number,_count:number):void{
-    if(!this.mDisabled&&this.mIsOver&&this.IsPointVisible(x,y))this.mButtonListener.ButtonDepress?.(this.mId);
+    const manager=this.GetManager();
+    if(manager?.mNativeModal?(this.mIsOver&&manager.mHasFocus):(!this.mDisabled&&this.mIsOver&&this.IsPointVisible(x,y)))this.mButtonListener.ButtonDepress?.(this.mId);
     this.MarkDirty();
   }
   override Update():void{
