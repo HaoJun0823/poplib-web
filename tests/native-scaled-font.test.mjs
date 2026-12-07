@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Image,Rect,Graphics,Color,ImageLoader,loadNativeLayeredImageFont,
  NativeTextureAtlas,native64PaletteTextureCaps,NativePixelSurface,
- nativeSoftwareStretchBlt,buildNativeScaledFontPixels} from '../dist/index.js';
+ nativeSoftwareStretchBlt,buildNativeScaledFontPixels,nativeSoftwareCopyPixels} from '../dist/index.js';
 const px=(w,h,a)=>({width:w,height:h,data:Uint8ClampedArray.from(a)});
 const blank=(w,h)=>({width:w,height:h,data:new Uint8ClampedArray(w*h*4)});
 const solid=(w,h,color)=>px(w,h,Array.from({length:w*h},()=>color).flat());
@@ -21,7 +21,7 @@ LayerSetOffset SHADOW (1,1);`;
 function setup(){
  const raw=px(3,2,[255,128,32,128,20,200,70,255,23,44,66,0,55,77,99,1,12,34,56,254,90,200,50,127]);
  const made=[],released=[];
- const atlas=p=>{const im=new Image(p.width,p.height,new NativeTextureAtlas(p,native64PaletteTextureCaps,0,true,true));made.push(im);return im;};
+ const atlas=(p,pal=true)=>{const im=new Image(p.width,p.height,new NativeTextureAtlas(p,native64PaletteTextureCaps,0,true,pal));made.push(im);return im;};
  const loader=new ImageLoader({readText:async()=>descriptor,readPixels:async path=>path==='base.png'?raw:null},
   (p,path)=>{const im=atlas(p);im.mFilePath=path;return im;},im=>released.push(im),false,atlas);
  return {loader,raw,made,released};
@@ -84,7 +84,8 @@ test('duplicate has independent scaled atlas and tag/white state',async()=>{
  const {loader}=setup(),f=await loadNativeLayeredImageFont(descriptor,'font.txt',loader);
  f.SetScale(2);f.AddTag('SHADOW');f.Prepare();const q=f.Duplicate();
  assert.equal(q.data,f.data);assert.notEqual(q.GetActiveImage(0),f.GetActiveImage(0));
- assert.deepEqual(q.GetScaledAtlasPixels(0),f.GetScaledAtlasPixels(0));
+ assert.deepEqual(q.GetScaledAtlasPixels(0),nativeSoftwareCopyPixels(f.GetScaledAtlasPixels(0)));
+ assert.equal(q.GetActiveImage(0).source.palletization,'not-requested');
  q.RemoveTag('SHADOW');q.SetForceScaledImagesWhite(true);q.Prepare();
  assert.ok(f.GetActiveImage(1));assert.equal(q.GetActiveImage(1),null);
  assert.notDeepEqual(q.GetScaledAtlasPixels(0),f.GetScaledAtlasPixels(0));

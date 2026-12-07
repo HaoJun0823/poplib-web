@@ -6,6 +6,7 @@ import {Color,Rect} from '../math.js';
 import {Image} from '../image.js';
 import type {Pixels,NativeFontAtlasFactory} from './pixels.js';
 import {buildNativeScaledFontPixels} from './native-software-stretch.js';
+import {nativeSoftwareCopyPixels} from './native-software-blt.js';
 
 export interface NativeFontGlyph {
  rect:Rect; x:number; y:number; width:number; order:number; kern:Int8Array;
@@ -180,10 +181,18 @@ export class NativeLayeredImageFont extends Font{
   // select an inactive scaled layer. Retain lazy invalidation state.
   const f=Object.create(NativeLayeredImageFont.prototype) as NativeLayeredImageFont;
   Object.assign(f,this,{tags:[...this.tags]});
-  // Native copies owned scaled images; regenerate independent CPU
-  // images from the retained source instead of sharing mutable state.
-  // Exact native DDImage CopyImage surface behavior is a separate scope.
-  if(this.layout?.active.some(a=>a.scaled)){f.invalidate();f.Prepare();}
+  // Native ActiveFontLayer copy calls SexyAppBase::CopyImage.
+  // Fresh offscreen target takes the MemoryImage route, and does not
+  // invoke Palletize. Copy the *current* generated pixels, including
+  // cumulative truncation on repeated copies, not the original source.
+  if(this.layout?.active.some(a=>a.scaled)){
+   const pixels=new Map<number,Pixels>(),images=new Map(this.activeImages);
+   for(const [index,raw] of this.scaledPixels){
+    const copy=nativeSoftwareCopyPixels(raw);pixels.set(index,copy);
+    images.set(index,copy.width&&copy.height?this.atlasFactory!(copy,false):null);
+   }
+   f.activeImages=images;f.scaledPixels=pixels;
+  }
   return f;
  }
 }

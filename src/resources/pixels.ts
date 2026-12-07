@@ -12,7 +12,7 @@ export interface ImageOptions {
   autoAlpha?:boolean;alphaImage?:string;alphaGrid?:string;alphaColor?:number;
   rows?:number;cols?:number;variant?:string;nearest?:boolean;nativeTextureFlags?:number;nativePalletize?:boolean;
 }
-export type NativeFontAtlasFactory=(pixels:Pixels)=>Image;
+export type NativeFontAtlasFactory=(pixels:Pixels,palletize?:boolean)=>Image;
 export type ImageFactory=(pixels:Pixels,path:string,nearest:boolean,nativeTextureFlags?:number,nativePalletize?:boolean)=>Image;
 export const copyPixels=(p:Pixels):Pixels=>({width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)});
 function valid(p:Pixels):void{
