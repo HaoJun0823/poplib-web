@@ -88,18 +88,27 @@ export class WidgetContainer {
       this.live.visit(w=>{if(w.mParent!==this)return;if(w===manager.mBaseModalWidget)flags.mIsOver=true;w.UpdateFAll(flags,frac);});
     });
   }
+  // Optional projection hook for source siblings represented as
+  // nested children. drawChild uses the parent's pre-self Graphics
+  // state and the same modal traversal; unconsumed children draw later.
+  protected DrawModalSelf(g:Graphics,_drawChild:(w:Widget)=>void):void{this.Draw(g);}
   DrawModalAll(g:Graphics,flags:ModalFlags):void{
     flags.scope(this.mWidgetFlagsMod,()=>{
       g.PushState();try{
         if(this.mClip&&(flags.GetFlags()&WF.CLIP))g.ClipRect(0,0,this.mWidth,this.mHeight);
-        if(flags.GetFlags()&WF.DRAW){g.PushState();try{this.Draw(g);}finally{g.PopState();}}
-        const manager=this.GetManager();
-        for(const w of [...this.mWidgets]){
-          if(w.mParent!==this||!w.mVisible)continue;
+        const manager=this.GetManager(),consumed=new Set<Widget>();
+        // The original source sibling receives an independent Graphics
+        // copy, not the state modified halfway through the parent Draw.
+        const childGraphics=g.Create();
+        const drawChild=(w:Widget)=>{
+          if(consumed.has(w)||w.mParent!==this||!w.mVisible)return;
+          consumed.add(w);
           if(w===manager?.mBaseModalWidget)flags.mIsOver=true;
-          g.PushState();try{g.Translate(w.mX,w.mY);w.DrawModalAll(g,flags);}finally{g.PopState();}
+          childGraphics.PushState();try{childGraphics.Translate(w.mX,w.mY);w.DrawModalAll(childGraphics,flags);}finally{childGraphics.PopState();}
           w.mDirty=false;
-        }
+        };
+        if(flags.GetFlags()&WF.DRAW){g.PushState();try{this.DrawModalSelf(g,drawChild);}finally{g.PopState();}}
+        for(const w of [...this.mWidgets])drawChild(w);
       }finally{g.PopState();}
     });
   }
