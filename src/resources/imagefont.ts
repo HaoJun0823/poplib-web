@@ -6,7 +6,7 @@ import {Image} from '../image.js';
 import {Rect,Color} from '../math.js';
 import {NativeLayeredImageFont,newNativeFontLayer,cloneNativeFontLayer,type NativeFontData,type NativeFontLayer} from './native-font.js';
 import {assetDir,joinAssetPath} from './manifest.js';
-import {ImageLoader} from './pixels.js';
+import {ImageLoader,copyPixels,type Pixels} from './pixels.js';
 type Value=string|number|Value[];
 type Token={text:string;quoted:boolean};
 function tokenize(input:string):Token[]{
@@ -157,7 +157,7 @@ export class ImageFont extends AtlasFont{
  * failure; copied layers share their source image.
  */
 export async function loadNativeLayeredImageFont(text:string,path:string,loader:ImageLoader,tags:readonly string[]=[]):Promise<NativeLayeredImageFont>{
- const defs=new Map<string,Value>(),layers=new Map<string,NativeFontLayer>(),images=new Set<Image>(),cache=new Map<string,Image>();
+ const defs=new Map<string,Value>(),layers=new Map<string,NativeFontLayer>(),images=new Set<Image>(),cache=new Map<string,{image:Image;pixels:Pixels}>();
  const data:NativeFontData={defaultPoint:0,map:Uint8Array.from({length:256},(_,i)=>i),layers:[]};
  const char=(s:string)=>{if(s.length!==1||s.charCodeAt(0)>255)throw Error('Expected one native byte glyph');return s.charCodeAt(0);};
  const color=(v:Value)=>{if(Array.isArray(v)){
@@ -201,8 +201,16 @@ export async function loadNativeLayeredImageFont(text:string,path:string,loader:
     switch(cmd){
      case 'layersetimage':{
       const filename=joinAssetPath(assetDir(path),str(a[1])),key=filename.toUpperCase();
-      let im=cache.get(key);if(!im){im=await loader.load(filename,{nativePalletize:true});cache.set(key,im);images.add(im);}
-      l.image=im;break;
+      let entry=cache.get(key);
+      if(!entry){
+       entry=await loader.loadWithPixels(filename,{nativePalletize:true});
+       if(loader.nativeFontAtlasFactory)entry.pixels=copyPixels(entry.pixels);
+       cache.set(key,entry);images.add(entry.image);
+      }
+      l.image=entry.image;
+      // The cache retains one decoded buffer per path. No reading
+      // quantized texture pixels back for source software stretching.
+      l.pixels=loader.nativeFontAtlasFactory?entry.pixels:undefined;break;
      }
      case 'layerrequiretags':l.required.push(...list(a[1]).map(v=>str(v).toUpperCase()));break;
      case 'layerexcludetags':l.excluded.push(...list(a[1]).map(v=>str(v).toUpperCase()));break;
@@ -238,6 +246,6 @@ export async function loadNativeLayeredImageFont(text:string,path:string,loader:
   for(const l of data.layers)if(l.image)for(const g of l.glyphs){
    if(g.rect.mX+g.rect.mWidth>l.image.mWidth||g.rect.mY+g.rect.mHeight>l.image.mHeight)throw Error('Glyph rectangle outside final atlas');
   }
-  return new NativeLayeredImageFont(data,[...images],tags);
+  return new NativeLayeredImageFont(data,[...images],tags,loader.nativeFontAtlasFactory);
  }catch(e){for(const im of images)loader.dispose(im);throw e;}
 }

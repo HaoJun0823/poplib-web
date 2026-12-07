@@ -4,12 +4,14 @@ import {Font} from '../font.js';
 import type {Graphics,DrawMode} from '../graphics.js';
 import {Color,Rect} from '../math.js';
 import {Image} from '../image.js';
+import type {Pixels,NativeFontAtlasFactory} from './pixels.js';
+import {buildNativeScaledFontPixels} from './native-software-stretch.js';
 
 export interface NativeFontGlyph {
  rect:Rect; x:number; y:number; width:number; order:number; kern:Int8Array;
 }
 export interface NativeFontLayer {
- name:string; image:Image|null; glyphs:NativeFontGlyph[];
+ name:string; image:Image|null; pixels?:Pixels; glyphs:NativeFontGlyph[];
  required:string[];excluded:string[]; minPoint:number;maxPoint:number;point:number;
  ascent:number;padding:number;height:number;defaultHeight:number;lineSpacing:number;
  x:number;y:number;spacing:number;order:number;mode:number;mult:Color;add:Color;
@@ -107,33 +109,59 @@ export function nativeFontDrawPlan(data:NativeFontData,layout:NativeFontLayout,p
  }
  return {width:pos-x,areas,paints:buckets.flat()};
 }
-/** Opt-in actual rendering, restricted to active unscaled layers.
- * Scaled geometry is available for differential QA but its original
- * MemoryImage software-rasterized atlas is not implemented here.
+/** Opt-in actual rendering. Scaled layers require a CPU-only atlas
+ * factory and retained decoded pixels; the default descriptor path
+ * and accelerated renderer remain unchanged.
  */
 export class NativeLayeredImageFont extends Font{
  mPointSize:number;mScale=1;
  private tags:string[]=[];private layout?:NativeFontLayout;
- constructor(readonly data:NativeFontData,readonly images:readonly Image[],tags:readonly string[]=[]){
+ private activeImages=new Map<number,Image|null>();
+ private scaledPixels=new Map<number,Pixels>();
+ private forceWhite=false;
+ constructor(readonly data:NativeFontData,readonly images:readonly Image[],tags:readonly string[]=[],private readonly atlasFactory?:NativeFontAtlasFactory){
   super();this.mPointSize=data.defaultPoint;for(const tag of tags)this.AddTag(tag);this.Prepare();
  }
  get image():Image{return this.images[0];}
  GetPointSize(){return this.mPointSize;}
  GetDefaultPointSize(){return this.data.defaultPoint;}
- SetPointSize(v:number){sizeValid(v,this.mScale);this.mPointSize=v;this.layout=undefined;}
- SetScale(v:number){sizeValid(this.mPointSize,v);this.mScale=v;this.layout=undefined;}
+ private invalidate(){this.layout=undefined;this.activeImages=new Map();this.scaledPixels=new Map();}
+ SetPointSize(v:number){sizeValid(v,this.mScale);this.mPointSize=v;this.invalidate();}
+ SetScale(v:number){sizeValid(this.mPointSize,v);this.mScale=v;this.invalidate();}
+ SetForceScaledImagesWhite(v:boolean){if(this.forceWhite!==v){this.forceWhite=v;this.invalidate();}}
  // Match the original case-sensitive HasTag and AddTag's check before
  // uppercase normalization. Repeated lowercase tags may duplicate.
  HasTag(t:string){return this.tags.includes(t);}
- AddTag(t:string){if(this.HasTag(t))return false;this.tags.push(t.toUpperCase());this.layout=undefined;return true;}
- RemoveTag(t:string){const i=this.tags.indexOf(t.toUpperCase());if(i<0)return false;this.tags.splice(i,1);this.layout=undefined;return true;}
+ AddTag(t:string){if(this.HasTag(t))return false;this.tags.push(t.toUpperCase());this.invalidate();return true;}
+ RemoveTag(t:string){const i=this.tags.indexOf(t.toUpperCase());if(i<0)return false;this.tags.splice(i,1);this.invalidate();return true;}
  get Tags():readonly string[]{return [...this.tags];}
  Prepare():void{
   if(this.layout)return;
   const l=nativeFontLayout(this.data,this.mPointSize,this.mScale,this.tags);
-  if(l.active.some(a=>a.scaled))throw Error('Native scaled font atlas raster not implemented');
+  const images=new Map<number,Image|null>(),pixels=new Map<number,Pixels>();
+  let count=0;
+  for(const a of l.active){
+   if(!a.scaled){images.set(a.index,a.layer.image);continue;}
+   if(!this.atlasFactory)throw Error('Native scaled font atlas raster requires CPU reference factory');
+   if(a.layer.image&&!a.layer.pixels)throw Error('Native scaled font atlas requires original decoded pixels');
+   count+=a.width*a.height;if(!Number.isSafeInteger(count)||count>16*1024*1024)throw Error('Native scaled font total atlas limit');
+   const raw=buildNativeScaledFontPixels(a.layer.pixels??null,a.layer.glyphs.map(g=>g.rect),a.rects,a.width,a.height,this.forceWhite);
+   pixels.set(a.index,raw);
+   // A zero-area native atlas has no valid drawing commands; avoid
+   // allocating an invalid texture in Web's positive-size Image API.
+   images.set(a.index,a.width&&a.height?this.atlasFactory(raw):null);
+  }
+  // Commit only after all derived images are generated. Previously
+  // queued Graphics commands still own their old JS-backed Images.
+  this.activeImages=images;this.scaledPixels=pixels;
   this.layout=l;this.mAscent=l.ascent;this.mAscentPadding=l.padding;this.mHeight=l.height;this.mLineSpacingOffset=l.lineSpacing;
  }
+ /** Diagnostic copy of actual generated straight pixels, before upload. */
+ GetScaledAtlasPixels(index:number):Pixels|null{
+  this.Prepare();const p=this.scaledPixels.get(index);
+  return p?{width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)}:null;
+ }
+ GetActiveImage(index:number):Image|null{this.Prepare();return this.activeImages.get(index)??null;}
  override CharWidthKern(ch:string,prev:string){this.Prepare();return nativeFontCharWidth(this.data,this.layout!,this.mPointSize,this.mScale,ch,prev);}
  override CharWidth(ch:string){return this.CharWidthKern(ch,'');}
  override StringWidth(text:string){let width=0,prev='';for(const c of text){width+=this.CharWidthKern(c,prev);prev=c;}return width;}
@@ -142,7 +170,7 @@ export class NativeLayeredImageFont extends Font{
   // Native DrawStringEx ignores its explicit clip pointer and leaves
   // clipping to Graphics. Clone state so caller color/mode are unchanged.
   const draw=g.Create();draw.SetColorizeImages(true);const mode=g.GetDrawMode();
-  for(const c of plan.paints){const im=this.data.layers[c.layer].image;if(!im)continue;
+  for(const c of plan.paints){const im=this.activeImages.get(c.layer);if(!im)continue;
    draw.SetColor(c.color);draw.SetDrawMode((c.mode===-1?mode:c.mode) as DrawMode);draw.DrawImage(im,c.destX,c.destY,c.src);}
   return plan;
  }
@@ -151,6 +179,11 @@ export class NativeLayeredImageFont extends Font{
   // Avoid preparing default tags/point on duplicate, which might
   // select an inactive scaled layer. Retain lazy invalidation state.
   const f=Object.create(NativeLayeredImageFont.prototype) as NativeLayeredImageFont;
-  Object.assign(f,this,{tags:[...this.tags]});return f;
+  Object.assign(f,this,{tags:[...this.tags]});
+  // Native copies owned scaled images; regenerate independent CPU
+  // images from the retained source instead of sharing mutable state.
+  // Exact native DDImage CopyImage surface behavior is a separate scope.
+  if(this.layout?.active.some(a=>a.scaled)){f.invalidate();f.Prepare();}
+  return f;
  }
 }

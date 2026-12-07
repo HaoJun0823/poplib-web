@@ -50,6 +50,10 @@ export interface BrowserImageRenderer{
   fromCanvas(canvas:HTMLCanvasElement):Image;
   /** Optional direct straight-RGBA resource path, before Canvas storage. */
   fromPixels?(pixels:Pixels,nativeTextureFlags?:number,nativePalletize?:boolean):Image;
+  /** Only JS-memory-backed reference renderers may expose this.
+   * Commands retain the image until their frame is rendered; derived
+   * images are collected by GC, never destroyed on font invalidation. */
+  fromNativeFontPixels?(pixels:Pixels):Image;
   releaseImage(image:Image):void;
 }
 export function createBrowserImageLoader(source:AssetSource,renderer:BrowserImageRenderer):ImageLoader{
@@ -64,5 +68,6 @@ export function createBrowserImageLoader(source:AssetSource,renderer:BrowserImag
     const texture=image.source as {source?:{scaleMode?:string}}|undefined;
     if(texture?.source)texture.source.scaleMode=nearest?'nearest':'linear';
     return image;
-  },image=>renderer.releaseImage(image),source instanceof DirectoryAssetSource&&source.decodePolicy==='native-straight');
+  },image=>renderer.releaseImage(image),source instanceof DirectoryAssetSource&&source.decodePolicy==='native-straight',
+    renderer.fromNativeFontPixels?p=>renderer.fromNativeFontPixels!(p):undefined);
 }

@@ -116,7 +116,7 @@ test('scaled atlas layout uses real fractional point ratio while draw uses integ
  assert.equal(nativeFontCharWidth(f.data,l,11,1,'A'),8);
  const q=nativeFontDrawPlan(f.data,l,11,1,10,20,'A',Color.White);
  assert.equal(q.width,6);assert.equal(q.paints[0].destX,11);
- f.SetPointSize(11);assert.throws(()=>f.Prepare(),/scaled font atlas raster/);
+ f.SetPointSize(11);assert.throws(()=>f.Prepare(),/scaled font atlas raster requires CPU reference factory/);
 });
 test('source 4096 request pool includes zero-area glyphs and clamps advancement after exhaustion',async()=>{
  const {loader}=fixture(),f=await loadNativeLayeredImageFont(desc,'font.txt',loader);

@@ -144,6 +144,8 @@ export class NativePixelReferenceRenderer implements Renderer {
   if(this.disposed)throw new Error('Renderer is destroyed');validPixels(p);
   return new Image(p.width,p.height,this.textureCaps?new NativeTextureAtlas(p,this.textureCaps,flags,true,this.allowPalletize&&palletize):{width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)});
  }
+ /** Derived font textures are CPU-only, with no external GPU lifetime. */
+ fromNativeFontPixels(p:Pixels):Image{return this.fromPixels(p,0,true);}
  fromCanvas(canvas:HTMLCanvasElement,cols=1,rows=1):Image{
   // Runtime glyphs may already be premultiplied by Canvas; hidden RGB
   // cannot be recovered here. Game-resource loader uses fromPixels.
