@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {Image,AnimInfo,AnimType} from '../image.js';
 import {Font} from '../font.js';
-import {ImageFont} from './imagefont.js';
+import {ImageFont,loadNativeLayeredImageFont} from './imagefont.js';
+import {NativeLayeredImageFont} from './native-font.js';
 import {ImageLoader,type ImageOptions} from './pixels.js';
 import {NativeTextureFlags} from '../native-texture.js';
 import {ResourceManifest,type ResourceKind,type ResourceSpec,hasAttribute,assetPath} from './manifest.js';
@@ -45,7 +46,7 @@ export class ResourceManager{
   private fontDecorator?: (id:string,font:Font)=>Font;
   private decorated=new WeakMap<Font,Font>();
   SetFontDecorator(decorator?: (id:string,font:Font)=>Font){this.idle();this.fontDecorator=decorator;this.decorated=new WeakMap();}
-  constructor(public readonly imageLoader:ImageLoader,private readonly soundLoader?:SoundLoader){}
+  constructor(public readonly imageLoader:ImageLoader,private readonly soundLoader?:SoundLoader,private readonly nativeLayeredFonts=false){}
   private idle():void{if(this.disposed)throw new Error('ResourceManager disposed');if(this.busy)throw new Error('ResourceManager busy');}
   ParseResources(xml:string):boolean{
     this.idle();this.error='';
@@ -121,17 +122,29 @@ export class ResourceManager{
       const image=await this.imageLoader.load(spec.path,this.imageOptions(spec));
       image.mAnimInfo=info;this.images.add(image);value=image;
     }else if(spec.kind==='Font'){
-      if(a.tags?.trim())throw new Error('ImageFont layer tags are not implemented');
-      if(spec.path.startsWith('!ref:')){const base=this.loaded.get(key('Font',spec.path.slice(5))) as Font|undefined;if(!base)throw Error('Referenced font not loaded');value=base.Duplicate();}
+      if(a.tags?.trim()&&!this.nativeLayeredFonts)throw new Error('ImageFont layer tags are not implemented');
+      if(spec.path.startsWith('!ref:')){
+        const base=this.loaded.get(key('Font',spec.path.slice(5))) as Font|undefined;if(!base)throw Error('Referenced font not loaded');
+        const copy=base.Duplicate();
+        if(copy instanceof NativeLayeredImageFont){for(const t of (a.tags??'').split(/[, \r\n\t]+/).filter(Boolean))copy.AddTag(t);copy.Prepare();}
+        else if(a.tags?.trim())throw Error('Native legacy external font tags not implemented');
+        value=copy;
+      }
       else{
         if(spec.path.startsWith('!'))throw new Error('Unsupported special font: '+spec.path);
         const text=await this.imageLoader.source.readText(spec.path);
         if(text===null)throw new Error('Font descriptor not found: '+spec.path);
-        const external=a.image?await this.imageLoader.load(assetPath(a.image)):undefined;
-        try{
-          const font=await ImageFont.load(text,spec.path,this.imageLoader,external);
-          this.images.add(font.image);value=font;
-        }catch(e){if(external)this.imageLoader.dispose(external);throw e;}
+        if(this.nativeLayeredFonts&&!a.image){
+          const font=await loadNativeLayeredImageFont(text,spec.path,this.imageLoader,(a.tags??'').split(/[, \r\n\t]+/).filter(Boolean));
+          for(const im of font.images)this.images.add(im);value=font;
+        }else{
+          if(this.nativeLayeredFonts&&a.tags?.trim())throw Error('Native legacy external font tags not implemented');
+          const external=a.image?await this.imageLoader.load(assetPath(a.image)):undefined;
+          try{
+            const font=await ImageFont.load(text,spec.path,this.imageLoader,external);
+            this.images.add(font.image);value=font;
+          }catch(e){if(external)this.imageLoader.dispose(external);throw e;}
+        }
       }
     }else{
       if(!this.soundLoader)throw new Error('No SoundManager adapter configured');

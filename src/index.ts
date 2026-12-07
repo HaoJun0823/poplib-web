@@ -19,6 +19,7 @@ export * from './canvas-reference.js';
 export * from './native-pixel-reference.js';
 export * from './native-texture.js';
 export * from './resources/native-decode.js';
+export * from './resources/native-font.js';
 export * from './resources/web-audio.js';
 export * from './resources/music.js';
 export * from './resources/openmpt.js';
