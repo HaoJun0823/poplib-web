@@ -52,7 +52,16 @@ export class NativePixelSurface {
   const s=c.src,d=c.dest;
   if(s.mWidth<=0||s.mHeight<=0||d.mWidth<=0||d.mHeight<=0)return;
   if(s.mX<0||s.mY<0||s.mX+s.mWidth>p.width||s.mY+s.mHeight>p.height)throw new Error('Raw image source outside atlas');
-  const angle=c.rotation*Math.PI/180,co=Math.cos(angle),si=Math.sin(angle);
+  const angle=c.rotation*Math.PI/180;
+  const quarter=atlas&&Number.isInteger(c.rotation/90)?((c.rotation/90)%4+4)%4:null;
+  const co=quarter===null?Math.cos(angle):[1,0,-1,0][quarter];
+  const si=quarter===null?Math.sin(angle):[0,1,0,-1][quarter];
+  // At a quarter turn, an included destination top/left edge may be
+  // the source HIGH edge. Match physical-piece coverage, not a
+  // universally source-half-open rectangle. Keep arbitrary angles
+  // and the legacy raw reference path unchanged.
+  const reverseLocalX=quarter===2||quarter===3;
+  const reverseLocalY=quarter===1||quarter===2;
   const px=c.cx*d.mWidth/s.mWidth,py=c.cy*d.mHeight/s.mHeight;
   const x0=d.mX+px,y0=d.mY+py;
   const points=[[0,0],[d.mWidth,0],[d.mWidth,d.mHeight],[0,d.mHeight]].map(([x,y])=>[
@@ -66,10 +75,14 @@ export class NativePixelSurface {
   for(let y=t;y<b;y++)for(let x=l;x<r;x++){
    const dx=x+.5-x0,dy=y+.5-y0;
    const lx=co*dx+si*dy+px,ly=-si*dx+co*dy+py;
-   if(lx<0||ly<0||lx>=d.mWidth||ly>=d.mHeight)continue;
+   if((reverseLocalX?lx<=0||lx>d.mWidth:lx<0||lx>=d.mWidth)||
+      (reverseLocalY?ly<=0||ly>d.mHeight:ly<0||ly>=d.mHeight))continue;
    const u=s.mX+(c.mirror?d.mWidth-lx:lx)*kx,v=s.mY+ly*ky;
    let R:number,G:number,B:number,A:number;
-   if(atlas){atlas.sample(u,v,linear,sample,c.mirror&&c.rotation===0);[R,G,B,A]=sample;}
+   if(atlas){
+    const reverseSourceX=quarter===null?false:reverseLocalX!==c.mirror;
+    atlas.sample(u,v,linear,sample,reverseSourceX,reverseLocalY);[R,G,B,A]=sample;
+   }
    else if(linear){
     // Texel centers are at n+.5 in unnormalized texture coordinates.
     const ux=u-.5,vy=v-.5,ix=Math.floor(ux),iy=Math.floor(vy),fx=ux-ix,fy=vy-iy;
@@ -121,15 +134,15 @@ export class NativePixelReferenceRenderer implements Renderer {
  private readonly ctx:CanvasRenderingContext2D;
  private disposed=false;
  private readonly textureCaps?:NativeTextureCaps;
- constructor(public readonly width:number,public readonly height:number,textureCaps?:NativeTextureCaps){
+ constructor(public readonly width:number,public readonly height:number,textureCaps?:NativeTextureCaps,private readonly allowPalletize=false){
   this.textureCaps=textureCaps?Object.freeze({...textureCaps}):undefined;
   this.surface=new NativePixelSurface(width,height);
   this.canvas=document.createElement('canvas');this.canvas.width=width;this.canvas.height=height;
   const ctx=this.canvas.getContext('2d',{alpha:false});if(!ctx)throw new Error('Canvas2D unavailable');this.ctx=ctx;
  }
- fromPixels(p:Pixels,flags=0):Image{
+ fromPixels(p:Pixels,flags=0,palletize=false):Image{
   if(this.disposed)throw new Error('Renderer is destroyed');validPixels(p);
-  return new Image(p.width,p.height,this.textureCaps?new NativeTextureAtlas(p,this.textureCaps,flags):{width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)});
+  return new Image(p.width,p.height,this.textureCaps?new NativeTextureAtlas(p,this.textureCaps,flags,true,this.allowPalletize&&palletize):{width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)});
  }
  fromCanvas(canvas:HTMLCanvasElement,cols=1,rows=1):Image{
   // Runtime glyphs may already be premultiplied by Canvas; hidden RGB

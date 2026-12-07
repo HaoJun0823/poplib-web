@@ -43,12 +43,12 @@ export class DirectoryAssetSource implements AssetSource{
 export interface BrowserImageRenderer{
   fromCanvas(canvas:HTMLCanvasElement):Image;
   /** Optional direct straight-RGBA resource path, before Canvas storage. */
-  fromPixels?(pixels:Pixels,nativeTextureFlags?:number):Image;
+  fromPixels?(pixels:Pixels,nativeTextureFlags?:number,nativePalletize?:boolean):Image;
   releaseImage(image:Image):void;
 }
 export function createBrowserImageLoader(source:AssetSource,renderer:BrowserImageRenderer):ImageLoader{
-  return new ImageLoader(source,(p,path,nearest,flags)=>{
-    if(renderer.fromPixels){const image=renderer.fromPixels(p,flags);image.mFilePath=path;return image;}
+  return new ImageLoader(source,(p,path,nearest,flags,palletize)=>{
+    if(renderer.fromPixels){const image=renderer.fromPixels(p,flags,palletize);image.mFilePath=path;return image;}
     const canvas=document.createElement('canvas');canvas.width=p.width;canvas.height=p.height;
     const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas 2D unavailable');
     ctx.putImageData(new ImageData(new Uint8ClampedArray(p.data),p.width,p.height),0,0);

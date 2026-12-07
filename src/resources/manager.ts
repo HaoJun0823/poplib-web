@@ -90,6 +90,7 @@ export class ResourceManager{
     return {cols:integer(a,'cols',1),rows:integer(a,'rows',1),alphaColor,
       alphaImage:a.alphaimage,alphaGrid:a.alphagrid,autoAlpha:!hasAttribute(spec,'noalpha'),
       variant:a.variant,nearest:hasAttribute(spec,'nearestfilter'),
+      nativePalletize:!hasAttribute(spec,'nopal'),
       nativeTextureFlags:(hasAttribute(spec,'minsubdivide')?NativeTextureFlags.Minimize:0)|(hasAttribute(spec,'a4r4g4b4')?NativeTextureFlags.Use4444:0)|(hasAttribute(spec,'a8r8g8b8')?NativeTextureFlags.Use8888:0)};
   }
   /**

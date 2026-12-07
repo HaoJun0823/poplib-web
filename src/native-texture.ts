@@ -14,10 +14,34 @@ export const native64TextureCaps:Readonly<NativeTextureCaps>=Object.freeze({
  minWidth:64,minHeight:64,maxWidth:64,maxHeight:64,maxAspect:1,
  supportedFormats:NativeTextureFormat.ARGB8888|NativeTextureFormat.ARGB4444|NativeTextureFormat.RGB565
 });
+export const native64PaletteTextureCaps:Readonly<NativeTextureCaps>=Object.freeze({
+ ...native64TextureCaps,supportedFormats:native64TextureCaps.supportedFormats|NativeTextureFormat.Palette8
+});
 export interface NativeIndexedPixels {
  width:number;height:number;indices:Uint8Array;
- /** 256 original AARRGGBB entries. No automatic palette quantizer. */
+ /** 256 AARRGGBB entries. For explicit indexed input all entries are supplied. */
  colors:Uint32Array;
+}
+export interface NativePalletizedPixels extends NativeIndexedPixels {
+ readonly colorCount:number;
+}
+/** Quantize.cpp is lossless indexing, NOT nearest-color quantization.
+ * The original leaves unused palette entries uninitialized. Our
+ * deterministic zero tail is a reference convention, never sampled
+ * by valid indices and never used to reclassify a successful conversion.
+ */
+export function palletizeNativePixels(p:Pixels):NativePalletizedPixels|null{
+ validateInput(p);
+ const map=new Map<number,number>(),colors=new Uint32Array(256),indices=new Uint8Array(p.width*p.height);
+ for(let i=0;i<indices.length;i++){
+  const color=argb(p,i);let index=map.get(color);
+  if(index===undefined){
+   if(map.size===256)return null;
+   index=map.size;map.set(color,index);colors[index]=color;
+  }
+  indices[i]=index;
+ }
+ return {width:p.width,height:p.height,colors,indices,colorCount:map.size};
 }
 export type NativeTextureInput=Pixels|NativeIndexedPixels;
 export interface NativeTexturePiece {
@@ -183,9 +207,20 @@ export class NativeTextureAtlas {
  readonly pieces:readonly UploadedPiece[];readonly palette?:Uint32Array;
  readonly width:number;readonly height:number;
  readonly allocatedBytes:number;
+ /** Conversion outcome for raw input; existing indexed input is distinct. */
+ readonly palletization:'not-requested'|'indexed-input'|'converted'|'too-many-colors';
+ readonly definedPaletteEntries:number|null;
  private readonly bpp:number;
- constructor(input:NativeTextureInput,caps:NativeTextureCaps,flags=0,paletteCreationSucceeds=true){
-  validateInput(input);const a=nativeTextureAlpha(input);
+ constructor(input:NativeTextureInput,caps:NativeTextureCaps,flags=0,paletteCreationSucceeds=true,palletize=false){
+  validateInput(input);
+  // MemoryImage::Palletize commits alpha flags BEFORE deleting mBits.
+  // Its success does not mark bits changed, so CreateTextures retains
+  // the original flags rather than scanning uninitialized palette tail.
+  const a=nativeTextureAlpha(input);
+  const converted=palletize&&!indexed(input)?palletizeNativePixels(input):null;
+  this.palletization=indexed(input)?'indexed-input':palletize?(converted?'converted':'too-many-colors'):'not-requested';
+  this.definedPaletteEntries=converted?converted.colorCount:indexed(input)?256:null;
+  if(converted)input=converted;
   this.width=input.width;this.height=input.height;
   this.layout=nativeTextureLayout(input.width,input.height,caps,flags);
   const choice=chooseNativeTextureFormat(a.hasAlpha,a.hasTrans,indexed(input),flags,caps.supportedFormats,paletteCreationSucceeds);
@@ -218,15 +253,16 @@ export class NativeTextureAtlas {
  }
  /** Sample in original image edge coordinates. Piece selection is
   * source-half-open; each piece filters only its own physical texels.
-  * reverseX resolves an exact mirrored vertical seam toward the
-  * source piece on the right in destination space. Nearest uses floor
+  * reverseX/reverseY select the prior source piece at an exact seam
+  * when that axis points left/up in destination space (quarter-turn
+  * and mirror coverage). Nearest uses floor
   * at exact texel boundaries; driver-specific interpolation at such
   * ties, and rotated seam-center coverage, are not emulated. */
- sample(u:number,v:number,linear:boolean,out:number[],reverseX=false):void{
+ sample(u:number,v:number,linear:boolean,out:number[],reverseX=false,reverseY=false):void{
   if(!Number.isFinite(u)||!Number.isFinite(v)||u<0||v<0||u>this.width||v>this.height)throw new Error('Sample outside native atlas');
   const l=this.layout;
   const col=clamp(reverseX&&u>0&&u%l.pieceWidth===0?u/l.pieceWidth-1:Math.floor(u/l.pieceWidth),l.columns);
-  const row=clamp(Math.floor(v/l.pieceHeight),l.rows);
+  const row=clamp(reverseY&&v>0&&v%l.pieceHeight===0?v/l.pieceHeight-1:Math.floor(v/l.pieceHeight),l.rows);
   const p=this.pieces[row*l.columns+col],x=u-p.x,y=v-p.y;
   out[0]=out[1]=out[2]=out[3]=0;
   if(!linear){this.addTexel(p,Math.floor(x),Math.floor(y),1,out);return;}
