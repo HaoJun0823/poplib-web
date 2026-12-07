@@ -125,7 +125,7 @@ export class ImageFont extends AtlasFont{
     }
     if(!layer||(!imagePath&&!externalImage))throw new Error(path+': Missing font layer or image');
     if(defaultPoint&&layerPoint&&defaultPoint!==layerPoint)throw new Error(path+': Scaled font not supported');
-    const image=externalImage??await loader.load(joinAssetPath(assetDir(path),imagePath));
+    const image=externalImage??await loader.load(joinAssetPath(assetDir(path),imagePath),{nativePalletize:true});
     try{
       let defaultHeight=0;
       for(const g of glyphs.values()){

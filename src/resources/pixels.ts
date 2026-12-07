@@ -62,7 +62,7 @@ export function composeBackgroundMask(background:Pixels,mask:Pixels,x:number,y:n
 /** Per-request image creation; decoded resources never mutate their input pixel buffers. */
 export class ImageLoader{
   constructor(public readonly source:AssetSource,private readonly factory:ImageFactory,
-    private readonly release?:(image:Image)=>void){}
+    private readonly release?:(image:Image)=>void,private readonly nativeResourceAlpha=false){}
   async find(path:string):Promise<Pixels|null>{
     path=assetPath(path);
     // The old engine probes TGA/JPG/PNG/GIF/J2K/JP2. The browser source
@@ -71,29 +71,33 @@ export class ImageLoader{
     for(const candidate of names){const p=await this.source.readPixels(candidate);if(p){valid(p);return p;}}
     return null;
   }
-  async resolvePixels(path:string,options:ImageOptions={}):Promise<Pixels>{
+  private async findWithAutoAlpha(path:string,color=0xffffff):Promise<Pixels|null>{
     path=assetPath(path);
     let pixels=await this.find(path);
+    const dir=assetDir(path),name=path.split('/').pop()!;
+    const mask=await this.find(joinAssetPath(dir,'_'+name))??await this.find(path+'_');
+    if(mask&&(!pixels||pixels.width===mask.width&&pixels.height===mask.height))
+      pixels=composeAlpha(pixels,mask,color);
+    return pixels;
+  }
+  async resolvePixels(path:string,options:ImageOptions={}):Promise<Pixels>{
+    path=assetPath(path);
+    // DoLoadImage computes lookForAlpha but uses GetSharedImage instead;
+    // its fresh-image path calls ImageLib::GetImage with true. Explicit
+    // masks are also loaded with true after resetting compose color.
+    const auto=this.nativeResourceAlpha||(!options.alphaImage&&!options.alphaGrid&&options.autoAlpha!==false);
+    let pixels=auto?await this.findWithAutoAlpha(path,options.alphaColor):await this.find(path);
     const cols=options.cols??1,rows=options.rows??1;
     if(!Number.isSafeInteger(cols)||!Number.isSafeInteger(rows)||cols<1||rows<1)throw new Error('Invalid image grid');
     if(options.alphaImage){
-      const mask=await this.find(options.alphaImage);
+      const mask=await (this.nativeResourceAlpha?this.findWithAutoAlpha(options.alphaImage):this.find(options.alphaImage));
       if(!pixels||!mask)throw new Error('Missing image or explicit alpha: '+path);
       pixels=composeAlpha(pixels,mask);
     }
     if(options.alphaGrid){
-      const mask=await this.find(options.alphaGrid);
+      const mask=await (this.nativeResourceAlpha?this.findWithAutoAlpha(options.alphaGrid):this.find(options.alphaGrid));
       if(!pixels||!mask)throw new Error('Missing image or grid alpha: '+path);
       pixels=composeAlphaGrid(pixels,mask,rows,cols);
-    }
-    if(!options.alphaImage&&!options.alphaGrid&&options.autoAlpha!==false){
-      const dir=assetDir(path),name=path.split('/').at(-1)!;
-      const mask=await this.find(joinAssetPath(dir,'_'+name))??await this.find(path+'_');
-      if(mask){
-        // Native automatic lookup ignores a mask with mismatched dimensions.
-        if(!pixels||pixels.width===mask.width&&pixels.height===mask.height)
-          pixels=composeAlpha(pixels,mask,options.alphaColor);
-      }
     }
     if(!pixels)throw new Error('Image not found: '+path);
     if(cols>pixels.width||rows>pixels.height)throw new Error('Image grid exceeds image: '+path);

@@ -2,10 +2,11 @@
 import {assetPath} from './manifest.js';
 import {ImageLoader,type AssetSource,type Pixels} from './pixels.js';
 import type {Image} from '../image.js';
+import {decodeNativePng,decodeNativeTga} from './native-decode.js';
 /** Browser-local directory; no upload, network, or persistent storage. */
 export class DirectoryAssetSource implements AssetSource{
   private files=new Map<string,File>();
-  constructor(files:Iterable<File>,relativePaths?:ReadonlyMap<File,string>){
+  constructor(files:Iterable<File>,relativePaths?:ReadonlyMap<File,string>,readonly decodePolicy:'browser'|'native-straight'='browser'){
     for(const file of files){
       const full=relativePaths?.get(file)||file.webkitRelativePath||file.name;
       const slash=full.indexOf('/');
@@ -29,6 +30,11 @@ export class DirectoryAssetSource implements AssetSource{
   }
   async readPixels(path:string):Promise<Pixels|null>{
     const file=this.getFile(path);if(!file)return null;
+    if(this.decodePolicy==='native-straight'&&/\.(?:png|tga)$/i.test(path)){
+      if(file.size>128*1024*1024)throw new Error('Native image file exceeds reference limits');
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      return /\.png$/i.test(path)?decodeNativePng(bytes):decodeNativeTga(bytes);
+    }
     if(/\.(?:tga|j2k|jp2)$/i.test(path))throw new Error('Legacy image format needs a decoder: '+path);
     const bitmap=await createImageBitmap(file);
     try{
@@ -58,5 +64,5 @@ export function createBrowserImageLoader(source:AssetSource,renderer:BrowserImag
     const texture=image.source as {source?:{scaleMode?:string}}|undefined;
     if(texture?.source)texture.source.scaleMode=nearest?'nearest':'linear';
     return image;
-  },image=>renderer.releaseImage(image));
+  },image=>renderer.releaseImage(image),source instanceof DirectoryAssetSource&&source.decodePolicy==='native-straight');
 }
