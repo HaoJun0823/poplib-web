@@ -3,6 +3,7 @@ import {Image,AnimInfo,AnimType} from '../image.js';
 import {Font} from '../font.js';
 import {ImageFont} from './imagefont.js';
 import {ImageLoader,type ImageOptions} from './pixels.js';
+import {NativeTextureFlags} from '../native-texture.js';
 import {ResourceManifest,type ResourceKind,type ResourceSpec,hasAttribute,assetPath} from './manifest.js';
 type Value=Image|Font|number;
 type SoundLoader=(spec:ResourceSpec)=>Promise<number>;
@@ -88,7 +89,8 @@ export class ResourceManager{
     if(!Number.isFinite(alphaColor)||alphaColor<0||alphaColor>0xffffff)throw new Error('Invalid alphacolor');
     return {cols:integer(a,'cols',1),rows:integer(a,'rows',1),alphaColor,
       alphaImage:a.alphaimage,alphaGrid:a.alphagrid,autoAlpha:!hasAttribute(spec,'noalpha'),
-      variant:a.variant,nearest:hasAttribute(spec,'nearestfilter')};
+      variant:a.variant,nearest:hasAttribute(spec,'nearestfilter'),
+      nativeTextureFlags:(hasAttribute(spec,'minsubdivide')?NativeTextureFlags.Minimize:0)|(hasAttribute(spec,'a4r4g4b4')?NativeTextureFlags.Use4444:0)|(hasAttribute(spec,'a8r8g8b8')?NativeTextureFlags.Use8888:0)};
   }
   /**
    * Replace a loaded mask resource with a background-colored overlay. The

@@ -10,9 +10,9 @@ export interface AssetSource{
 }
 export interface ImageOptions {
   autoAlpha?:boolean;alphaImage?:string;alphaGrid?:string;alphaColor?:number;
-  rows?:number;cols?:number;variant?:string;nearest?:boolean;
+  rows?:number;cols?:number;variant?:string;nearest?:boolean;nativeTextureFlags?:number;
 }
-export type ImageFactory=(pixels:Pixels,path:string,nearest:boolean)=>Image;
+export type ImageFactory=(pixels:Pixels,path:string,nearest:boolean,nativeTextureFlags?:number)=>Image;
 export const copyPixels=(p:Pixels):Pixels=>({width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)});
 function valid(p:Pixels):void{
   if(!Number.isSafeInteger(p.width)||!Number.isSafeInteger(p.height)||p.width<=0||p.height<=0||
@@ -102,7 +102,7 @@ export class ImageLoader{
   async load(path:string,options:ImageOptions={}):Promise<Image>{
     path=assetPath(path);
     const pixels=await this.resolvePixels(path,options);
-    const image=this.factory(pixels,path,options.nearest??false);
+    const image=this.factory(pixels,path,options.nearest??false,options.nativeTextureFlags);
     image.mFilePath=path;image.mNumCols=options.cols??1;image.mNumRows=options.rows??1;return image;
   }
   /** Derive a renderer-owned overlay from two local resource definitions. */

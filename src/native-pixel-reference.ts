@@ -3,6 +3,7 @@ import {DrawMode,nativeImageSampling,type DrawCommand,type Renderer} from './gra
 import {Image} from './image.js';
 import {Rect} from './math.js';
 import type {Pixels} from './resources/pixels.js';
+import {NativeTextureAtlas,type NativeTextureCaps} from './native-texture.js';
 
 type ImageCommand=Extract<DrawCommand,{kind:'image'}>;
 function validPixels(p:Pixels):void{
@@ -18,10 +19,10 @@ const clamp=(v:number,n:number)=>Math.max(0,Math.min(n-1,v));
  * texture piece. D3D's -0.5 vertex correction and integer raster
  * centers correspond to modern edge coordinates and x+0.5 centers.
  * Preserve straight RGB even at alpha=0; filter before applying alpha.
- * Clamp to the image, NOT to an individual atlas cel.
+ * Clamp to the image or prepared physical texture piece, NOT to an atlas cel.
  *
- * Not a D3D hardware emulator: no device-dependent texture partition,
- * 565/4444 quantization, mipmaps, framebuffer alpha or exact line raster.
+ * A prepared NativeTextureAtlas optionally models explicit device caps
+ * and low-color upload. No mipmaps, framebuffer alpha or exact line raster.
  */
 export class NativePixelSurface {
  readonly data:Uint8ClampedArray;
@@ -43,9 +44,10 @@ export class NativePixelSurface {
    Math.min(this.height,Math.ceil(Math.min(r.mY+r.mHeight,c.mY+c.mHeight)-.5))];
  }
  private drawImage(c:ImageCommand):void{
-  const p=c.image.source as Pixels;
+  const p=c.image.source as Pixels|NativeTextureAtlas;
   if(!p)throw new Error('Native pixel reference requires a live raw image: '+c.image.mFilePath);
-  validPixels(p);
+  const atlas=p instanceof NativeTextureAtlas?p:null;
+  if(!atlas)validPixels(p as Pixels);
   if(p.width!==c.image.mWidth||p.height!==c.image.mHeight)throw new Error('Raw image dimensions changed');
   const s=c.src,d=c.dest;
   if(s.mWidth<=0||s.mHeight<=0||d.mWidth<=0||d.mHeight<=0)return;
@@ -60,14 +62,15 @@ export class NativePixelSurface {
   const [l,t,r,b]=this.bounds(new Rect(left,top,right-left,bottom-top),c.clip);
   const linear=nativeImageSampling(c)==='linear',add=c.mode===DrawMode.Additive;
   const tr=byte(c.color.mRed)/255,tg=byte(c.color.mGreen)/255,tb=byte(c.color.mBlue)/255,ta=c.color.alpha;
-  const pixels=p.data,W=p.width,H=p.height,kx=s.mWidth/d.mWidth,ky=s.mHeight/d.mHeight;
+  const pixels=(p as Pixels).data,W=p.width,H=p.height,kx=s.mWidth/d.mWidth,ky=s.mHeight/d.mHeight,sample=[0,0,0,0];
   for(let y=t;y<b;y++)for(let x=l;x<r;x++){
    const dx=x+.5-x0,dy=y+.5-y0;
    const lx=co*dx+si*dy+px,ly=-si*dx+co*dy+py;
    if(lx<0||ly<0||lx>=d.mWidth||ly>=d.mHeight)continue;
    const u=s.mX+(c.mirror?d.mWidth-lx:lx)*kx,v=s.mY+ly*ky;
    let R:number,G:number,B:number,A:number;
-   if(linear){
+   if(atlas){atlas.sample(u,v,linear,sample,c.mirror&&c.rotation===0);[R,G,B,A]=sample;}
+   else if(linear){
     // Texel centers are at n+.5 in unnormalized texture coordinates.
     const ux=u-.5,vy=v-.5,ix=Math.floor(ux),iy=Math.floor(vy),fx=ux-ix,fy=vy-iy;
     const xa=clamp(ix,W),xb=clamp(ix+1,W),ya=clamp(iy,H),yb=clamp(iy+1,H);
@@ -117,14 +120,16 @@ export class NativePixelReferenceRenderer implements Renderer {
  readonly surface:NativePixelSurface;
  private readonly ctx:CanvasRenderingContext2D;
  private disposed=false;
- constructor(public readonly width:number,public readonly height:number){
+ private readonly textureCaps?:NativeTextureCaps;
+ constructor(public readonly width:number,public readonly height:number,textureCaps?:NativeTextureCaps){
+  this.textureCaps=textureCaps?Object.freeze({...textureCaps}):undefined;
   this.surface=new NativePixelSurface(width,height);
   this.canvas=document.createElement('canvas');this.canvas.width=width;this.canvas.height=height;
   const ctx=this.canvas.getContext('2d',{alpha:false});if(!ctx)throw new Error('Canvas2D unavailable');this.ctx=ctx;
  }
- fromPixels(p:Pixels):Image{
+ fromPixels(p:Pixels,flags=0):Image{
   if(this.disposed)throw new Error('Renderer is destroyed');validPixels(p);
-  return new Image(p.width,p.height,{width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)});
+  return new Image(p.width,p.height,this.textureCaps?new NativeTextureAtlas(p,this.textureCaps,flags):{width:p.width,height:p.height,data:new Uint8ClampedArray(p.data)});
  }
  fromCanvas(canvas:HTMLCanvasElement,cols=1,rows=1):Image{
   // Runtime glyphs may already be premultiplied by Canvas; hidden RGB
