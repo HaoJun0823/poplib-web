@@ -24,6 +24,7 @@ export * from './resources/native-software-stretch.js';
 export * from './resources/native-software-blt.js';
 export * from './resources/native-surface-stretch.js';
 export * from './resources/native-software-primitives.js';
+export * from './resources/native-surface-blt.js';
 export * from './resources/web-audio.js';
 export * from './resources/music.js';
 export * from './resources/openmpt.js';
