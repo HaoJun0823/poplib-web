@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {DrawMode,type DrawCommand,type Renderer} from './graphics.js';
+import {DrawMode,nativeImageSampling,type SamplingPolicy,type DrawCommand,type Renderer} from './graphics.js';
 import {Image} from './image.js';
 /** CPU/browser reference backend for regression tests. PixiJS is the primary renderer. */
 export class CanvasReferenceRenderer implements Renderer{
   readonly canvas:HTMLCanvasElement;
   private readonly ctx:CanvasRenderingContext2D;
   private tintCache=new WeakMap<HTMLCanvasElement,Map<string,HTMLCanvasElement>>();
-  constructor(public readonly width:number,public readonly height:number){
+  constructor(public readonly width:number,public readonly height:number,private readonly sampling:SamplingPolicy='legacy'){
     this.canvas=document.createElement('canvas');this.canvas.width=width;this.canvas.height=height;
     const context=this.canvas.getContext('2d',{alpha:false});
     if(!context)throw new Error('Canvas 2D unavailable');this.ctx=context;
@@ -51,7 +51,7 @@ export class CanvasReferenceRenderer implements Renderer{
         if(!(source instanceof HTMLCanvasElement)){ctx.restore();throw new Error('Expected canvas image: '+c.image.mFilePath);}
         const s=c.src,d=c.dest;
         if(s.mWidth<=0||s.mHeight<=0||d.mWidth<=0||d.mHeight<=0){ctx.restore();continue;}
-        ctx.imageSmoothingEnabled=!c.nearest;
+        ctx.imageSmoothingEnabled=this.sampling==='native-accelerated'?nativeImageSampling(c)==='linear':!c.nearest;
         ctx.translate(d.mX,d.mY);
         if(c.rotation){
           const x=c.cx*d.mWidth/s.mWidth,y=c.cy*d.mHeight/s.mHeight;

@@ -2,11 +2,22 @@ import {Color,Rect} from './math.js';
 import {Image} from './image.js';
 import type {Font} from './font.js';
 export enum DrawMode { Normal, Additive }
+export type ImageSampling='nearest'|'linear';
+export type SamplingPolicy='legacy'|'native-accelerated';
+type SamplingOperation='integer'|'stretch'|'transformed';
 export interface DrawState {clip:Rect;color:Color;mode:DrawMode;linear:boolean;nearest:boolean;}
 export type DrawCommand =
   | (DrawState & {kind:'rect';rect:Rect})
   | (DrawState & {kind:'line';x1:number;y1:number;x2:number;y2:number})
-  | (DrawState & {kind:'image';image:Image;src:Rect;dest:Rect;mirror:boolean;rotation:number;cx:number;cy:number});
+  | (DrawState & {kind:'image';image:Image;src:Rect;dest:Rect;mirror:boolean;rotation:number;cx:number;cy:number;sampling?:ImageSampling});
+export function nativeImageSampling(c:Extract<DrawCommand,{kind:'image'}>):ImageSampling{
+  // Compatibility fallback for externally constructed pre-migration
+  // commands. Exact equal-size stretch/zero-angle rotation requires
+  // Graphics's explicit sampling field.
+  return c.sampling??(c.rotation!==0?'linear':
+    c.dest.mWidth!==c.src.mWidth||c.dest.mHeight!==c.src.mHeight?
+      (c.nearest?'nearest':'linear'):'nearest');
+}
 export interface Renderer {
   readonly width:number; readonly height:number;
   render(commands:readonly DrawCommand[]):void;
@@ -82,37 +93,42 @@ export class Graphics {
   }
   DrawLineAA(x1:number,y1:number,x2:number,y2:number):void{this.DrawLine(x1,y1,x2,y2);}
   private full(i:Image):Rect{return new Rect(0,0,i.mWidth,i.mHeight);}
-  private emit(i:Image,src:Rect,dest:Rect,mirror=false,rotation=0,cx=0,cy=0,scale=false):void{
+  private emit(i:Image,src:Rect,dest:Rect,mirror=false,rotation=0,cx=0,cy=0,scale=false,operation:SamplingOperation='integer'):void{
     if(src.mWidth<=0||src.mHeight<=0||dest.mWidth<=0||dest.mHeight<=0||
        src.mX<0||src.mY<0||src.mX+src.mWidth>i.mWidth||src.mY+src.mHeight>i.mHeight||
        this.mClipRect.mWidth<=0||this.mClipRect.mHeight<=0)return;
     dest=this.translated(dest);
     if(scale&&(this.mScaleX!==1||this.mScaleY!==1)){
+      operation='stretch';
       dest.mX=Math.trunc(this.mScaleOrigX+Math.floor((dest.mX-this.mScaleOrigX)*this.mScaleX));
       dest.mY=Math.trunc(this.mScaleOrigY+Math.floor((dest.mY-this.mScaleOrigY)*this.mScaleY));
       dest.mWidth=Math.ceil(dest.mWidth*this.mScaleX);dest.mHeight=Math.ceil(dest.mHeight*this.mScaleY);
     }
     if(dest.mWidth<=0||dest.mHeight<=0)return;
     i.mDrawn=true;
-    this.commands.push({kind:'image',image:i,src:src.clone(),dest,mirror,rotation,cx,cy,
+    // D3DInterface: integer Blt/BltMirror default to point sampling;
+    // StretchBlt uses !fastStretch; BltF/BltRotated always use linear.
+    // SetLinearBlend is a separate matrix/triangle flag, not a global filter.
+    const sampling:ImageSampling=operation==='transformed'?'linear':operation==='stretch'&&!this.mFastStretch?'linear':'nearest';
+    this.commands.push({kind:'image',image:i,src:src.clone(),dest,mirror,rotation,cx,cy,sampling,
       ...this.state(this.mColorizeImages?this.mColor:Color.White)});
   }
   DrawImage(i:Image,x:number,y:number,src?:Rect):void;
   DrawImage(i:Image,x:number,y:number,w:number,h:number):void;
   DrawImage(i:Image,dest:Rect,src:Rect):void;
   DrawImage(i:Image,x:number|Rect,y:number|Rect,src?:Rect|number,h?:number):void{
-    if(x instanceof Rect){this.emit(i,y as Rect,x);return;}
-    if(typeof src==='number'){this.emit(i,this.full(i),new Rect(x,y as number,src,h!));return;}
+    if(x instanceof Rect){this.emit(i,y as Rect,x,false,0,0,0,false,'stretch');return;}
+    if(typeof src==='number'){this.emit(i,this.full(i),new Rect(x,y as number,src,h!),false,0,0,0,false,'stretch');return;}
     const s=src??this.full(i);this.emit(i,s,new Rect(x,y as number,s.mWidth,s.mHeight),false,0,0,0,true);
   }
   DrawImageF(i:Image,x:number,y:number,src=this.full(i)):void{
-    this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight));
+    this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight),false,0,0,0,false,'transformed');
   }
   DrawImageMirror(i:Image,x:number,y:number,mirror?:boolean):void;
   DrawImageMirror(i:Image,x:number,y:number,src:Rect,mirror?:boolean):void;
   DrawImageMirror(i:Image,dest:Rect,src:Rect,mirror?:boolean):void;
   DrawImageMirror(i:Image,x:number|Rect,y:number|Rect,src:Rect|boolean=true,mirror=true):void{
-    if(x instanceof Rect){this.emit(i,y as Rect,x,typeof src==='boolean'?src:mirror);return;}
+    if(x instanceof Rect){this.emit(i,y as Rect,x,typeof src==='boolean'?src:mirror,0,0,0,false,'stretch');return;}
     const s=src instanceof Rect?src:this.full(i),m=typeof src==='boolean'?src:mirror;
     this.emit(i,s,new Rect(x,y as number,s.mWidth,s.mHeight),m,0,0,0,!m);
   }
@@ -203,14 +219,14 @@ DrawStringColor(text:string,x:number,y:number,oldColor=-1):number{
   DrawImageRotated(i:Image,x:number,y:number,r:number,c?:number|Rect|null,cy?:number,s?:Rect|null):void{
     const src=(c instanceof Rect?c:s)??this.full(i);
     this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight),false,r,
-      typeof c==='number'?c:Math.trunc(src.mWidth/2),cy??Math.trunc(src.mHeight/2));
+      typeof c==='number'?c:Math.trunc(src.mWidth/2),cy??Math.trunc(src.mHeight/2),false,'transformed');
   }
   DrawImageRotatedF(i:Image,x:number,y:number,r:number,src?:Rect|null):void;
   DrawImageRotatedF(i:Image,x:number,y:number,r:number,cx:number,cy:number,src?:Rect|null):void;
   DrawImageRotatedF(i:Image,x:number,y:number,r:number,c?:number|Rect|null,cy?:number,s?:Rect|null):void{
     const src=(c instanceof Rect?c:s)??this.full(i);
     this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight),false,r,
-      typeof c==='number'?c:src.mWidth/2,cy??src.mHeight/2);
+      typeof c==='number'?c:src.mWidth/2,cy??src.mHeight/2,false,'transformed');
   }
 }
 export class RecordingRenderer implements Renderer {
