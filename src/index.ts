@@ -27,6 +27,7 @@ export * from './resources/native-software-primitives.js';
 export * from './resources/native-surface-blt.js';
 export * from './resources/native-software-rotation.js';
 export * from './resources/native-software-transform.js';
+export * from './resources/native-swtri.js';
 export * from './resources/web-audio.js';
 export * from './resources/music.js';
 export * from './resources/openmpt.js';

@@ -33,6 +33,7 @@ export function nativeTriangleShapes(vertices:readonly (readonly NativeSWVertex[
 }
 
 export interface NativeSWFixedVertex{x:number;y:number;u:number;v:number;a?:number;r?:number;g?:number;b?:number;}
+export interface NativeSWFan{vertices:NativeSWFixedVertex[];vertexColor:boolean;textureAlpha:boolean;globalColor:boolean;blend:boolean;format:number;}
 export interface NativeSWPacket{vertices:NativeSWFixedVertex[];vertexColor:boolean;textureAlpha:boolean;globalColor:boolean;blend:boolean;format:number;}
 function clipTriangle(vs:NativeSWVertex[],clip:Rect):NativeSWVertex[]{
  let list=vs;
@@ -59,8 +60,8 @@ function clipTriangle(vs:NativeSWVertex[],clip:Rect):NativeSWVertex[]{
  * SWDrawTriangle with a non-mutating endpoint. The real rasterizer
  * may mutate vertex modulation in its fan; that stage is not here.
  * Texture must be present. No actual pixel sampling or scan conversion. */
-export function nativeSWPackets(shape:NativeSWShape,clip:Rect,width:number,height:number,
- textureAlpha:boolean,globalColor:boolean,blend:boolean,format:number):NativeSWPacket[]{
+export function nativeSWFans(shape:NativeSWShape,clip:Rect,width:number,height:number,
+ textureAlpha:boolean,globalColor:boolean,blend:boolean,format:number):NativeSWFan[]{
  if(![width,height].every(v=>Number.isInteger(v)&&v>0&&v<=8192)||
   ![clip.mX,clip.mY,clip.mWidth,clip.mHeight].every(v=>Number.isInteger(v)&&Math.abs(v)<=8192)||
   clip.mWidth<0||clip.mHeight<0||![0x8888,0x888,0x565,0x555].includes(format)||
@@ -71,7 +72,7 @@ export function nativeSWPackets(shape:NativeSWShape,clip:Rect,width:number,heigh
   return {x:f(v.x),y:f(v.y),u:f(v.u),v:f(v.v),color:v.color};
  });
  const fixed=(v:number)=>{const n=Math.trunc(v);if(n< -2147483648||n>2147483647||!Number.isFinite(n))throw Error('Native SW fixed-point overflow');return n;};
- const packets:NativeSWPacket[]=[];
+ const packets:NativeSWFan[]=[];
  for(let i=0;i+2<vs.length;i++){
   const poly=clipTriangle(i%2?[vs[i],vs[i+2],vs[i+1]]:[vs[i],vs[i+1],vs[i+2]],clip);
   const fixedVerts=poly.map(v=>{
@@ -79,7 +80,18 @@ export function nativeSWPackets(shape:NativeSWShape,clip:Rect,width:number,heigh
    if(shape.vertexColor)Object.assign(q,{a:((v.color>>>24)&255)<<16,r:((v.color>>>16)&255)<<16,g:((v.color>>>8)&255)<<16,b:(v.color&255)<<16});
    return q;
   });
-  for(let j=1;j+1<fixedVerts.length;j++)packets.push({vertices:[{...fixedVerts[0]},{...fixedVerts[j]},{...fixedVerts[j+1]}],vertexColor:shape.vertexColor,textureAlpha:textureAlpha||blend,globalColor,blend,format});
+  if(fixedVerts.length>=3)packets.push({vertices:fixedVerts,vertexColor:shape.vertexColor,textureAlpha:textureAlpha||blend,globalColor,blend,format});
  }
  return packets;
+}
+
+/** Historical diagnostic projection: copies each fan triangle before
+ * any scan conversion. Use nativeSWRasterize for actual mutation. */
+export function nativeSWPackets(shape:NativeSWShape,clip:Rect,width:number,height:number,
+ textureAlpha:boolean,globalColor:boolean,blend:boolean,format:number):NativeSWPacket[]{
+ return nativeSWFans(shape,clip,width,height,textureAlpha,globalColor,blend,format).flatMap(fan=>{
+  const out:NativeSWPacket[]=[];
+  for(let j=1;j+1<fan.vertices.length;j++)out.push({...fan,vertices:[{...fan.vertices[0]},{...fan.vertices[j]},{...fan.vertices[j+1]}]});
+  return out;
+ });
 }
