@@ -171,3 +171,17 @@ export function buildNativeScaledFontPixels(src:Pixels|null,sourceRects:readonly
  if(forceWhite)for(let i=0;i<result.data.length;i+=4)result.data[i]=result.data[i+1]=result.data[i+2]=255;
  return result;
 }
+
+/** DDImage::StretchBlt's temporary MemoryImage stage, after the
+ * actual source/destination clipping. SlowStretchBlt ignores tint
+ * and draw mode; DDImage subsequently Blt's this result with tint.
+ * Returns null on empty intersection. */
+export function nativeSlowStretchTemporary(src:Pixels,s:Rect,d:Rect,clip:Rect):{pixels:Pixels;dest:Rect}|null{
+ valid(src);contained(s,src);integerRect(d);integerRect(clip);
+ const r=nativeStretchClip(s,d,clip);if(!r)return null;
+ const {mWidth:width,mHeight:height}=r.dest;
+ if(width*height>MAX_PIXELS)throw Error('Native slow stretch temporary limit');
+ const pixels={width,height,data:new Uint8ClampedArray(width*height*4)};
+ slow(src,pixels,r.src,new Rect(0,0,width,height));
+ return {pixels,dest:r.dest};
+}

@@ -4,12 +4,13 @@ import type {Font} from './font.js';
 export enum DrawMode { Normal, Additive }
 export type ImageSampling='nearest'|'linear';
 export type SamplingPolicy='legacy'|'native-accelerated';
-type SamplingOperation='integer'|'stretch'|'transformed';
+export type SoftwareImageOperation='integer'|'stretch'|'float'|'rotate';
+type SamplingOperation=SoftwareImageOperation;
 export interface DrawState {clip:Rect;color:Color;mode:DrawMode;linear:boolean;nearest:boolean;}
 export type DrawCommand =
   | (DrawState & {kind:'rect';rect:Rect})
-  | (DrawState & {kind:'line';x1:number;y1:number;x2:number;y2:number})
-  | (DrawState & {kind:'image';image:Image;src:Rect;dest:Rect;mirror:boolean;rotation:number;cx:number;cy:number;sampling?:ImageSampling});
+  | (DrawState & {kind:'line';x1:number;y1:number;x2:number;y2:number;antialias?:boolean})
+  | (DrawState & {kind:'image';image:Image;src:Rect;dest:Rect;mirror:boolean;rotation:number;cx:number;cy:number;sampling?:ImageSampling;softwareOperation?:SoftwareImageOperation});
 export function nativeImageSampling(c:Extract<DrawCommand,{kind:'image'}>):ImageSampling{
   // Compatibility fallback for externally constructed pre-migration
   // commands. Exact equal-size stretch/zero-angle rotation requires
@@ -91,7 +92,10 @@ export class Graphics {
     if(this.mColor.mAlpha>0)this.commands.push({kind:'line',x1:x1+this.mTransX,y1:y1+this.mTransY,
       x2:x2+this.mTransX,y2:y2+this.mTransY,...this.state()});
   }
-  DrawLineAA(x1:number,y1:number,x2:number,y2:number):void{this.DrawLine(x1,y1,x2,y2);}
+  DrawLineAA(x1:number,y1:number,x2:number,y2:number):void{
+    if(this.mColor.mAlpha>0)this.commands.push({kind:'line',x1:x1+this.mTransX,y1:y1+this.mTransY,
+      x2:x2+this.mTransX,y2:y2+this.mTransY,antialias:true,...this.state()});
+  }
   private full(i:Image):Rect{return new Rect(0,0,i.mWidth,i.mHeight);}
   private emit(i:Image,src:Rect,dest:Rect,mirror=false,rotation=0,cx=0,cy=0,scale=false,operation:SamplingOperation='integer'):void{
     if(src.mWidth<=0||src.mHeight<=0||dest.mWidth<=0||dest.mHeight<=0||
@@ -109,8 +113,8 @@ export class Graphics {
     // D3DInterface: integer Blt/BltMirror default to point sampling;
     // StretchBlt uses !fastStretch; BltF/BltRotated always use linear.
     // SetLinearBlend is a separate matrix/triangle flag, not a global filter.
-    const sampling:ImageSampling=operation==='transformed'?'linear':operation==='stretch'&&!this.mFastStretch?'linear':'nearest';
-    this.commands.push({kind:'image',image:i,src:src.clone(),dest,mirror,rotation,cx,cy,sampling,
+    const sampling:ImageSampling=(operation==='float'||operation==='rotate')?'linear':operation==='stretch'&&!this.mFastStretch?'linear':'nearest';
+    this.commands.push({kind:'image',image:i,src:src.clone(),dest,mirror,rotation,cx,cy,sampling,softwareOperation:operation,
       ...this.state(this.mColorizeImages?this.mColor:Color.White)});
   }
   DrawImage(i:Image,x:number,y:number,src?:Rect):void;
@@ -122,7 +126,7 @@ export class Graphics {
     const s=src??this.full(i);this.emit(i,s,new Rect(x,y as number,s.mWidth,s.mHeight),false,0,0,0,true);
   }
   DrawImageF(i:Image,x:number,y:number,src=this.full(i)):void{
-    this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight),false,0,0,0,false,'transformed');
+    this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight),false,0,0,0,false,'float');
   }
   DrawImageMirror(i:Image,x:number,y:number,mirror?:boolean):void;
   DrawImageMirror(i:Image,x:number,y:number,src:Rect,mirror?:boolean):void;
@@ -219,14 +223,14 @@ DrawStringColor(text:string,x:number,y:number,oldColor=-1):number{
   DrawImageRotated(i:Image,x:number,y:number,r:number,c?:number|Rect|null,cy?:number,s?:Rect|null):void{
     const src=(c instanceof Rect?c:s)??this.full(i);
     this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight),false,r,
-      typeof c==='number'?c:Math.trunc(src.mWidth/2),cy??Math.trunc(src.mHeight/2),false,'transformed');
+      typeof c==='number'?c:Math.trunc(src.mWidth/2),cy??Math.trunc(src.mHeight/2),false,'rotate');
   }
   DrawImageRotatedF(i:Image,x:number,y:number,r:number,src?:Rect|null):void;
   DrawImageRotatedF(i:Image,x:number,y:number,r:number,cx:number,cy:number,src?:Rect|null):void;
   DrawImageRotatedF(i:Image,x:number,y:number,r:number,c?:number|Rect|null,cy?:number,s?:Rect|null):void{
     const src=(c instanceof Rect?c:s)??this.full(i);
     this.emit(i,src,new Rect(x,y,src.mWidth,src.mHeight),false,r,
-      typeof c==='number'?c:src.mWidth/2,cy??src.mHeight/2,false,'transformed');
+      typeof c==='number'?c:src.mWidth/2,cy??src.mHeight/2,false,'rotate');
   }
 }
 export class RecordingRenderer implements Renderer {
