@@ -39,7 +39,13 @@ export class WidgetContainer {
   }}
   GetManager():WidgetManager|null{for(let p:WidgetContainer|null=this;p;p=p.mParent)if(p instanceof WidgetManager)return p;return null;}
   HasWidget(w:Widget):boolean{return this.mWidgets.includes(w);}
-  RemoveAllWidgets(_doDelete=false,recursive=false):void{for(const w of [...this.mWidgets]){if(recursive)w.RemoveAllWidgets(false,true);this.RemoveWidget(w);}}
+  RemoveAllWidgets(doDelete=false,recursive=false):void{for(const w of [...this.mWidgets]){
+    if(recursive)w.RemoveAllWidgets(doDelete,true);this.RemoveWidget(w);
+    if(doDelete)w.ReleaseOwnedFonts();
+  }}
+  /** Explicit permanent-destruction boundary for owned font copies.
+   * RemoveWidget alone is a detach/reparent, never a destructor. */
+  ReleaseOwnedFonts():void{for(const w of [...this.mWidgets])w.ReleaseOwnedFonts();}
   BringToFront(w:Widget):void{if(this.HasWidget(w)){
     if(this.nativeOrder())this.live.front(w);else{this.mWidgets.splice(this.mWidgets.indexOf(w),1);this.mWidgets.push(w);}
   }}

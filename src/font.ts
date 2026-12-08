@@ -17,6 +17,8 @@ export class Font {
   CharWidthKern(ch:string,_prev:string):number{return this.CharWidth(ch);}
   DrawString(_g:Graphics,_x:number,_baseline:number,_text:string,_color:Color,_clip:Rect):void{}
   Duplicate():Font{const f=new Font();Object.assign(f,this);return f;}
+  /** Default fonts own no explicit resource leases. */
+  Dispose():void{}
 }
 
 export interface Glyph {

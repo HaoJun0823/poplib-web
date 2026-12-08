@@ -74,6 +74,6 @@ export class AppBase {
       canvas.removeEventListener('pointerup',up);globalThis.window?.removeEventListener('blur',blur);globalThis.window?.removeEventListener('focus',focus);canvas.removeEventListener('pointercancel',cancel);
       canvas.removeEventListener('lostpointercapture',cancel);canvas.removeEventListener('pointerleave',leave);wm.CancelPointer();};
   }
-  Shutdown():void{if(this.mShutdown)return;this.Stop();this.detachInput?.();this.detachInput=null;this.renderer.destroy?.();this.mShutdown=true;}
+  Shutdown():void{if(this.mShutdown)return;this.Stop();this.detachInput?.();this.detachInput=null;this.mWidgetManager.ReleaseOwnedFonts();this.renderer.destroy?.();this.mShutdown=true;}
 }
 export {AppBase as SexyAppBase};

@@ -22,13 +22,22 @@ export class ButtonWidget extends Widget {
   static readonly BUTTON_LABEL_CENTER=0;
   static readonly BUTTON_LABEL_RIGHT=1;
   mLabel='';mFont:Font|null=null;
+  private ownedFont:Font|null=null;
   mButtonImage:Image|null=null;mOverImage:Image|null=null;mDownImage:Image|null=null;mDisabledImage:Image|null=null;
   mNormalRect=new Rect();mOverRect=new Rect();mDownRect=new Rect();mDisabledRect=new Rect();
   mColors=[new Color(0),new Color(0),new Color(0xd4d4d4),new Color(0xffffff),new Color(0x848484),new Color(0xaaaaaa)];
   mLabelJustify=0;mBtnNoDraw=false;mFrameNoDraw=false;mInverted=false;mDoFinger=false;
   mOverAlpha=0;mOverAlphaSpeed=0;mOverAlphaFadeInSpeed=0;
   constructor(public readonly mId:number,public mButtonListener:ButtonListener={}){super();}
-  SetFont(font:Font|null):void{this.mFont=font?.Duplicate()??null;this.MarkDirty();}
+  SetFont(font:Font|null):void{
+    const next=font?.Duplicate()??null;
+    this.ownedFont?.Dispose();this.ownedFont=next;this.mFont=next;this.MarkDirty();
+  }
+  override ReleaseOwnedFonts():void{
+    const owned=this.ownedFont;this.ownedFont=null;
+    if(this.mFont===owned)this.mFont=null;
+    owned?.Dispose();super.ReleaseOwnedFonts();
+  }
   SetColor(i:number,c:Color):void{this.mColors[i]=c.clone();this.MarkDirty();}
   IsButtonDown():boolean{return this.mIsDown&&this.mIsOver&&!this.mDisabled;}
   protected imageFor(image:Image|null,rect:Rect):Image|null{return rect.mWidth?this.mButtonImage:image;}

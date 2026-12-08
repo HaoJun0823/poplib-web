@@ -135,3 +135,21 @@ test('shared font uses current DDImage recovery and ReInit without dropping anot
  f.Dispose();q.loader.cleanRetiredFontAtlases();assert.ok(g.GetActiveImage(0).source);g.Dispose();a.ref.release();
  assert.equal(q.loader.cleanSharedResources(),1);assert.equal(q.live.size,0);assert.equal(r.state.disposed,true);
 });
+
+test('button owns its Duplicate across detach/reparent and releases it on replacement and permanent disposal',async()=>{
+ const {ButtonWidget,Widget,UnicodeFallbackFont}=await import('../dist/index.js');
+ const q=setup(),f=await load(q),b=new ButtonWidget(1),a=new Widget(),c=new Widget();
+ const wrapped=new UnicodeFallbackFont(f,{glyph(){throw Error('not used');}});
+ b.SetFont(wrapped);assert.equal(f.ownershipState.fontDataRefs,2);
+ a.AddWidget(b);a.RemoveWidget(b);c.AddWidget(b);assert.equal(f.ownershipState.fontDataRefs,2);
+ b.SetFont(wrapped);assert.equal(f.ownershipState.fontDataRefs,2);
+ c.RemoveAllWidgets(true,true);assert.equal(f.ownershipState.fontDataRefs,1);
+ f.Dispose();q.loader.cleanSharedResources();assert.equal(q.live.size,0);
+});
+test('AppBase shutdown releases nested owned button fonts but not borrowed source fonts',async()=>{
+ const {AppBase,ButtonWidget,Widget}=await import('../dist/index.js');
+ const q=setup(),f=await load(q),app=new AppBase({width:20,height:20,render(){}}),a=new Widget(),b=new ButtonWidget(1);
+ b.SetFont(f);a.AddWidget(b);app.mWidgetManager.AddWidget(a);assert.equal(f.ownershipState.fontDataRefs,2);
+ app.Shutdown();app.Shutdown();assert.equal(f.ownershipState.fontDataRefs,1);
+ f.Dispose();q.loader.cleanSharedResources();assert.equal(q.live.size,0);
+});

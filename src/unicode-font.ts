@@ -8,7 +8,7 @@ export interface UnicodeGlyph{image:Image;advance:number;offsetX:number;offsetY:
 export interface UnicodeGlyphProvider{glyph(ch:string,size:number,outline:boolean):UnicodeGlyph;}
 const unicode=(ch:string)=>/[^\x00-\x7f]/u.test(ch);
 export class UnicodeFallbackFont extends Font{
- constructor(readonly base:Font,private readonly provider:UnicodeGlyphProvider,private readonly outline=false){
+ constructor(readonly base:Font,private readonly provider:UnicodeGlyphProvider,private readonly outline=false,private readonly ownsBase=false){
   super();this.mHeight=base.mHeight;this.mAscent=base.mAscent;this.mAscentPadding=base.mAscentPadding;this.mLineSpacingOffset=base.mLineSpacingOffset;
  }
  private get size(){return Math.max(9,Math.min(32,this.mHeight-2,this.mAscent+2));}
@@ -24,7 +24,8 @@ export class UnicodeFallbackFont extends Font{
    else{this.base.DrawString(g,x,y,s,color,clip);x+=this.base.StringWidth(s);}
   }
  }
- override Duplicate(){return new UnicodeFallbackFont(this.base.Duplicate(),this.provider,this.outline);}
+ override Duplicate(){return new UnicodeFallbackFont(this.base.Duplicate(),this.provider,this.outline,true);}
+ override Dispose(){if(this.ownsBase)this.base.Dispose();}
 }
 /** Local system CJK font rasterization. Owns renderer textures until Dispose.
  * No network font or redistributed font file is required. */

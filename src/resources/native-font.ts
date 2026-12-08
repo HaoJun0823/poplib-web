@@ -157,7 +157,7 @@ export class NativeLayeredImageFont extends Font{
   // old owned images until successful regeneration or destruction.
   if(!this.owner){this.layout=undefined;this.activeImages=new Map();this.scaledPixels=new Map();}
  }
- Dispose(){
+ override Dispose(){
   if(this.disposed)return;this.disposed=true;
   this.retireScaled(this.activeImages,this.scaledPixels);
   this.activeImages.clear();this.scaledPixels.clear();this.layout=undefined;this.activeValid=false;
