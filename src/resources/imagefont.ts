@@ -4,9 +4,10 @@
 import {AtlasFont,type Glyph,type AtlasFontOptions} from '../font.js';
 import {Image} from '../image.js';
 import {Rect,Color} from '../math.js';
-import {NativeLayeredImageFont,newNativeFontLayer,cloneNativeFontLayer,type NativeFontData,type NativeFontLayer} from './native-font.js';
+import {NativeFontDataOwner,NativeLayeredImageFont,newNativeFontLayer,cloneNativeFontLayer,type NativeFontData,type NativeFontLayer} from './native-font.js';
 import {assetDir,joinAssetPath} from './manifest.js';
 import {ImageLoader,copyPixels,type Pixels} from './pixels.js';
+import type {NativeSharedImageRef} from './native-shared-image.js';
 type Value=string|number|Value[];
 type Token={text:string;quoted:boolean};
 function tokenize(input:string):Token[]{
@@ -156,8 +157,9 @@ export class ImageFont extends AtlasFont{
  * resource ownership. Every descriptor-owned image is released on
  * failure; copied layers share their source image.
  */
-export async function loadNativeLayeredImageFont(text:string,path:string,loader:ImageLoader,tags:readonly string[]=[]):Promise<NativeLayeredImageFont>{
+export async function loadNativeLayeredImageFont(text:string,path:string,loader:ImageLoader,tags:readonly string[]=[],sharedAtlases=false):Promise<NativeLayeredImageFont>{
  const defs=new Map<string,Value>(),layers=new Map<string,NativeFontLayer>(),images=new Set<Image>(),cache=new Map<string,{image:Image;pixels:Pixels}>();
+ const leases=new Map<NativeFontLayer,NativeSharedImageRef<Image>>();
  const data:NativeFontData={defaultPoint:0,map:Uint8Array.from({length:256},(_,i)=>i),layers:[]};
  const char=(s:string)=>{if(s.length!==1||s.charCodeAt(0)>255)throw Error('Expected one native byte glyph');return s.charCodeAt(0);};
  const color=(v:Value)=>{if(Array.isArray(v)){
@@ -193,7 +195,10 @@ export async function loadNativeLayeredImageFont(text:string,path:string,loader:
      if(a.length!==(cmd==='createlayer'?1:2))throw Error('Wrong parameter count');
      const name=identifier(1),from=cmd==='createlayerfrom'?layers.get(identifier(2)):undefined;
      if(cmd==='createlayerfrom'&&!from)throw Error('Unknown source layer');
-     if(data.layers.length>=64)throw Error('Native font layer limit');add(from?cloneNativeFontLayer(from,name):newNativeFontLayer(name));continue;
+     if(data.layers.length>=64)throw Error('Native font layer limit');
+     const l=from?cloneNativeFontLayer(from,name):newNativeFontLayer(name);add(l);
+     if(sharedAtlases&&from){const ref=leases.get(from);if(ref)leases.set(l,ref.copy());}
+     continue;
     }
     if(!Object.prototype.hasOwnProperty.call(arity,cmd)||arity[cmd]!==a.length)throw Error('Unsupported ImageFont command or wrong parameter count');
     const l=layers.get(identifier(1));if(!l)throw Error('Unknown layer');
@@ -201,6 +206,10 @@ export async function loadNativeLayeredImageFont(text:string,path:string,loader:
     switch(cmd){
      case 'layersetimage':{
       const filename=joinAssetPath(assetDir(path),str(a[1])),key=filename.toUpperCase();
+      if(sharedAtlases){
+       const q=await loader.acquireSharedFontAtlas(filename);
+       leases.get(l)?.release();leases.set(l,q.ref);l.image=q.image;l.pixels=undefined;images.add(q.image);break;
+      }
       let entry=cache.get(key);
       if(!entry){
        entry=await loader.loadWithPixels(filename,{nativePalletize:true});
@@ -246,6 +255,14 @@ export async function loadNativeLayeredImageFont(text:string,path:string,loader:
   for(const l of data.layers)if(l.image)for(const g of l.glyphs){
    if(g.rect.mX+g.rect.mWidth>l.image.mWidth||g.rect.mY+g.rect.mHeight>l.image.mHeight)throw Error('Glyph rectangle outside final atlas');
   }
+  if(sharedAtlases){
+   const owner=new NativeFontDataOwner([...leases.values()],im=>loader.readSharedFontPixels(im),im=>loader.retireFontAtlas(im));
+   return new NativeLayeredImageFont(data,[...new Set(data.layers.flatMap(l=>l.image?[l.image]:[]))],tags,loader.nativeFontAtlasFactory,owner);
+  }
   return new NativeLayeredImageFont(data,[...images],tags,loader.nativeFontAtlasFactory);
- }catch(e){for(const im of images)loader.dispose(im);throw e;}
+ }catch(e){
+  if(sharedAtlases)for(const ref of leases.values())ref.release();
+  else for(const im of images)loader.dispose(im);
+  throw e;
+ }
 }

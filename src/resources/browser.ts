@@ -55,6 +55,7 @@ export interface BrowserImageRenderer{
    * images are collected by GC, never destroyed on font invalidation. */
   fromNativeFontPixels?(pixels:Pixels,palletize?:boolean):Image;
   configureNativeResource?(image:Image,options:import('./pixels.js').ImageOptions):void;
+  readNativeFontPixels?(image:Image):Pixels;
   releaseImage(image:Image):void;
 }
 export function createBrowserImageLoader(source:AssetSource,renderer:BrowserImageRenderer):ImageLoader{
@@ -71,5 +72,6 @@ export function createBrowserImageLoader(source:AssetSource,renderer:BrowserImag
     return image;
   },image=>renderer.releaseImage(image),source instanceof DirectoryAssetSource&&source.decodePolicy==='native-straight',
     renderer.fromNativeFontPixels?(p,palletize)=>renderer.fromNativeFontPixels!(p,palletize):undefined,
-    renderer.configureNativeResource?(image,options)=>renderer.configureNativeResource!(image,options):undefined);
+    renderer.configureNativeResource?(image,options)=>renderer.configureNativeResource!(image,options):undefined,
+    renderer.readNativeFontPixels?image=>renderer.readNativeFontPixels!(image):undefined);
 }

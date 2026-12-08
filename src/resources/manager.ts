@@ -44,6 +44,7 @@ export class ResourceManager{
   private loadedGroups=new Set<string>();
   private images=new Set<Image>();
   private sharedRefs=new Map<string,NativeSharedImageRef<Image>>();
+  private ownedFonts=new Map<string,NativeLayeredImageFont>();
   private busy=false;private disposed=false;private error='';
   private fontDecorator?: (id:string,font:Font)=>Font;
   private decorated=new WeakMap<Font,Font>();
@@ -87,7 +88,7 @@ export class ResourceManager{
   private replace(kind:ResourceKind,id:string,value:Value):boolean{
     this.idle();const k=key(kind,id);if(!this.specs.has(k))return false;
     // Retaining the same image cannot invalidate its active lease.
-    if(this.loaded.get(k)!==value){this.sharedRefs.get(k)?.release();this.sharedRefs.delete(k);}
+    if(this.loaded.get(k)!==value){this.sharedRefs.get(k)?.release();this.sharedRefs.delete(k);this.ownedFonts.get(k)?.Dispose();this.ownedFonts.delete(k);}
     this.loaded.set(k,value);return true;
   }
   private imageOptions(spec:ResourceSpec):ImageOptions{
@@ -141,7 +142,11 @@ export class ResourceManager{
       if(spec.path.startsWith('!ref:')){
         const base=this.loaded.get(key('Font',spec.path.slice(5))) as Font|undefined;if(!base)throw Error('Referenced font not loaded');
         const copy=base.Duplicate();
-        if(copy instanceof NativeLayeredImageFont){for(const t of (a.tags??'').split(/[, \r\n\t]+/).filter(Boolean))copy.AddTag(t);copy.Prepare();}
+        if(copy instanceof NativeLayeredImageFont){
+          try{for(const t of (a.tags??'').split(/[, \r\n\t]+/).filter(Boolean))copy.AddTag(t);copy.Prepare();}
+          catch(e){copy.Dispose();throw e;}
+          if(copy.managedOwnership)this.ownedFonts.set(k,copy);
+        }
         else if(a.tags?.trim())throw Error('Native legacy external font tags not implemented');
         value=copy;
       }
@@ -150,8 +155,8 @@ export class ResourceManager{
         const text=await this.imageLoader.source.readText(spec.path);
         if(text===null)throw new Error('Font descriptor not found: '+spec.path);
         if(this.nativeLayeredFonts&&!a.image){
-          const font=await loadNativeLayeredImageFont(text,spec.path,this.imageLoader,(a.tags??'').split(/[, \r\n\t]+/).filter(Boolean));
-          for(const im of font.images)this.images.add(im);value=font;
+          const font=await loadNativeLayeredImageFont(text,spec.path,this.imageLoader,(a.tags??'').split(/[, \r\n\t]+/).filter(Boolean),this.nativeSharedImages);
+          if(font.managedOwnership)this.ownedFonts.set(k,font);else for(const im of font.images)this.images.add(im);value=font;
         }else{
           if(this.nativeLayeredFonts&&a.tags?.trim())throw Error('Native legacy external font tags not implemented');
           const external=a.image?await this.imageLoader.load(assetPath(a.image)):undefined;
@@ -197,12 +202,16 @@ export class ResourceManager{
     for(const r of this.GetResources(group)){
       const k=key(r.kind,r.id);this.loaded.delete(k);
       this.sharedRefs.get(k)?.release();this.sharedRefs.delete(k);
+      this.ownedFonts.get(k)?.Dispose();this.ownedFonts.delete(k);
     }
     if(group===undefined)this.loadedGroups.clear();else this.loadedGroups.delete(group);
   }
   /** Explicit native-style cleanup boundary. Direct Image consumers
    * are borrowed; do not call while they still use a zero-ref image. */
-  CleanSharedImages(){this.idle();return this.imageLoader.cleanSharedResources();}
+  CleanSharedImages(){this.idle();this.imageLoader.cleanRetiredFontAtlases();return this.imageLoader.cleanSharedResources();}
+  /** A drained-frame boundary can reclaim retired private atlases
+   * without reclaiming borrowed ordinary shared Image objects. */
+  CleanRetiredFontAtlases(){this.idle();return this.imageLoader.cleanRetiredFontAtlases();}
   /** Retain an explicitly owned reference across group unload/cleanup. */
   RetainSharedImage(id:string):NativeSharedImageRef<Image>|null{
     this.idle();return this.sharedRefs.get(key('Image',id))?.copy()??null;
@@ -212,6 +221,7 @@ export class ResourceManager{
     this.idle();this.loaded.clear();this.loadedGroups.clear();
     for(const image of this.images)this.imageLoader.dispose(image);
     this.images.clear();for(const ref of this.sharedRefs.values())ref.release();this.sharedRefs.clear();
-    if(this.nativeSharedImages)this.imageLoader.cleanSharedResources();this.disposed=true;
+    for(const f of this.ownedFonts.values())f.Dispose();this.ownedFonts.clear();
+    if(this.nativeSharedImages){this.imageLoader.cleanRetiredFontAtlases();this.imageLoader.cleanSharedResources();}this.disposed=true;
   }
 }

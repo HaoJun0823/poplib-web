@@ -65,10 +65,12 @@ export function composeBackgroundMask(background:Pixels,mask:Pixels,x:number,y:n
 /** Per-request image creation; decoded resources never mutate their input pixel buffers. */
 export class ImageLoader{
   private readonly shared=new NativeSharedImageCache<Image>(image=>this.dispose(image));
+  private readonly retiredFontAtlases=new Set<Image>();
   constructor(public readonly source:AssetSource,private readonly factory:ImageFactory,
     private readonly release?:(image:Image)=>void,private readonly nativeResourceAlpha=false,
     readonly nativeFontAtlasFactory?:NativeFontAtlasFactory,
-    private readonly configureResource?:(image:Image,options:ImageOptions)=>void){}
+    private readonly configureResource?:(image:Image,options:ImageOptions)=>void,
+    private readonly readFontPixels?:(image:Image)=>Pixels){}
   async find(path:string):Promise<Pixels|null>{
     path=assetPath(path);
     // The old engine probes TGA/JPG/PNG/GIF/J2K/JP2. The browser source
@@ -142,6 +144,32 @@ export class ImageLoader{
       }
       return {image,ref:q.ref,isNew:q.isNew};
     }catch(e){q.ref.release();throw e;}
+  }
+  /** FontData::LayerSetImage uses empty variant and Palletize only
+   * on a newly loaded shared image. Do not apply ImageRes metadata
+   * or representation flags on a cache hit. */
+  async acquireSharedFontAtlas(path:string){
+    path=assetPath(path);
+    if(path.startsWith('!'))throw Error('Special font atlas path not supported');
+    const q=await this.shared.acquire(path,'',()=>this.load(path,{nativePalletize:true}));
+    if(!q.ref.value){q.ref.release();throw Error('Shared font atlas not found: '+path);}
+    return {image:q.ref.value,ref:q.ref,isNew:q.isNew};
+  }
+  /** Read the live CPU representation, not a stale decode snapshot.
+   * Shared native fonts require a compatible CPU-backed renderer. */
+  readSharedFontPixels(image:Image):Pixels{
+    const p=this.readFontPixels?this.readFontPixels(image):image.source as Pixels;
+    if(!p||!(p.data instanceof Uint8ClampedArray))throw Error('Shared font atlas requires readable CPU pixels');
+    valid(p);if(p.width!==image.mWidth||p.height!==image.mHeight)throw Error('Shared font atlas dimensions changed');
+    return copyPixels(p);
+  }
+  retireFontAtlas(image:Image){this.retiredFontAtlases.add(image);}
+  get retiredFontAtlasCount(){return this.retiredFontAtlases.size;}
+  /** Call only after recorded commands using these images have drained. */
+  cleanRetiredFontAtlases(){
+    let n=0;
+    for(const im of this.retiredFontAtlases){this.dispose(im);this.retiredFontAtlases.delete(im);n++;}
+    return n;
   }
   cleanSharedResources(){return this.shared.clean();}
   get sharedResourceState(){return this.shared.state;}

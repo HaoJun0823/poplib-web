@@ -370,6 +370,12 @@ export class NativeSoftwareReferenceRenderer implements Renderer{
   validPixels(p);return new Image(p.width,p.height,{width:p.width,height:p.height,data:p.data.slice()});
  }
  fromNativeFontPixels(p:Pixels,_palletize=true){return this.fromPixels(p);}
+ readNativeFontPixels(image:Image):Pixels{
+  if(this.disposed)throw Error('Renderer is destroyed');
+  const r=image.source;
+  if(r instanceof NativeDDImageResource)return r.indexedReadPixels();
+  const p=r as Pixels;validPixels(p);return p;
+ }
  fromCanvas(canvas:HTMLCanvasElement,cols=1,rows=1){
   const ctx=canvas.getContext('2d');if(!ctx)throw Error('Canvas2D unavailable');
   const i=this.fromPixels(ctx.getImageData(0,0,canvas.width,canvas.height));i.mNumCols=cols;i.mNumRows=rows;return i;

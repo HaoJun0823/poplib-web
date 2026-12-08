@@ -5,6 +5,7 @@ import type {Graphics,DrawMode} from '../graphics.js';
 import {Color,Rect} from '../math.js';
 import {Image} from '../image.js';
 import type {Pixels,NativeFontAtlasFactory} from './pixels.js';
+import type {NativeSharedImageRef} from './native-shared-image.js';
 import {buildNativeScaledFontPixels} from './native-software-stretch.js';
 import {nativeSoftwareCopyPixels} from './native-software-blt.js';
 
@@ -110,6 +111,19 @@ export function nativeFontDrawPlan(data:NativeFontData,layout:NativeFontLayout,p
  }
  return {width:pos-x,areas,paints:buckets.flat()};
 }
+/** One owner per loaded FontData. A copied font retains this data
+ * once; it does not add refs per layer again. Each descriptor layer
+ * owns its own lease, including CreateLayerFrom copies. */
+export class NativeFontDataOwner{
+ private refs=0;
+ private released=false;
+ constructor(private readonly leases:readonly NativeSharedImageRef<Image>[],
+  readonly readPixels:(image:Image)=>Pixels,readonly retire:(image:Image)=>void){}
+ retain(){if(this.released)throw Error('FontData released');this.refs++;}
+ release(){if(this.refs<=0)throw Error('FontData reference underflow');if(--this.refs===0){this.released=true;for(const ref of this.leases)ref.release();}}
+ get refCount(){return this.refs;}
+ get layerRefs(){return this.released?0:this.leases.length;}
+}
 /** Opt-in actual rendering. Scaled layers require a CPU-only atlas
  * factory and retained decoded pixels; the default descriptor path
  * and accelerated renderer remain unchanged.
@@ -120,41 +134,67 @@ export class NativeLayeredImageFont extends Font{
  private activeImages=new Map<number,Image|null>();
  private scaledPixels=new Map<number,Pixels>();
  private forceWhite=false;
- constructor(readonly data:NativeFontData,readonly images:readonly Image[],tags:readonly string[]=[],private readonly atlasFactory?:NativeFontAtlasFactory){
-  super();this.mPointSize=data.defaultPoint;for(const tag of tags)this.AddTag(tag);this.Prepare();
+ private disposed=false;
+ private activeValid=false;
+ constructor(readonly data:NativeFontData,readonly images:readonly Image[],tags:readonly string[]=[],private readonly atlasFactory?:NativeFontAtlasFactory,private readonly owner?:NativeFontDataOwner){
+  super();this.mPointSize=data.defaultPoint;this.owner?.retain();
+  try{for(const tag of tags)this.AddTag(tag);this.Prepare();}
+  catch(e){this.Dispose();throw e;}
  }
  get image():Image{return this.images[0];}
  GetPointSize(){return this.mPointSize;}
  GetDefaultPointSize(){return this.data.defaultPoint;}
- private invalidate(){this.layout=undefined;this.activeImages=new Map();this.scaledPixels=new Map();}
- SetPointSize(v:number){sizeValid(v,this.mScale);this.mPointSize=v;this.invalidate();}
- SetScale(v:number){sizeValid(this.mPointSize,v);this.mScale=v;this.invalidate();}
- SetForceScaledImagesWhite(v:boolean){if(this.forceWhite!==v){this.forceWhite=v;this.invalidate();}}
+ get managedOwnership(){return !!this.owner;}
+ get ownershipState(){return {disposed:this.disposed,fontDataRefs:this.owner?.refCount??null,layerRefs:this.owner?.layerRefs??null,
+  activeValid:this.activeValid,ownedAtlases:[...this.scaledPixels.keys()].filter(k=>!!this.activeImages.get(k)).length};}
+ private live(){if(this.disposed)throw Error('ImageFont disposed');}
+ private retireScaled(images:Map<number,Image|null>,pixels:Map<number,Pixels>){
+  if(this.owner)for(const k of pixels.keys()){const im=images.get(k);if(im)this.owner.retire(im);}
+ }
+ private invalidate(){
+  this.live();this.activeValid=false;
+  // Native invalidation only marks the active list invalid. Keep the
+  // old owned images until successful regeneration or destruction.
+  if(!this.owner){this.layout=undefined;this.activeImages=new Map();this.scaledPixels=new Map();}
+ }
+ Dispose(){
+  if(this.disposed)return;this.disposed=true;
+  this.retireScaled(this.activeImages,this.scaledPixels);
+  this.activeImages.clear();this.scaledPixels.clear();this.layout=undefined;this.activeValid=false;
+  this.owner?.release();
+ }
+ SetPointSize(v:number){this.live();sizeValid(v,this.mScale);this.mPointSize=v;this.invalidate();}
+ SetScale(v:number){this.live();sizeValid(this.mPointSize,v);this.mScale=v;this.invalidate();}
+ SetForceScaledImagesWhite(v:boolean){this.live();if(this.forceWhite!==v){this.forceWhite=v;this.invalidate();}}
  // Match the original case-sensitive HasTag and AddTag's check before
  // uppercase normalization. Repeated lowercase tags may duplicate.
  HasTag(t:string){return this.tags.includes(t);}
- AddTag(t:string){if(this.HasTag(t))return false;this.tags.push(t.toUpperCase());this.invalidate();return true;}
- RemoveTag(t:string){const i=this.tags.indexOf(t.toUpperCase());if(i<0)return false;this.tags.splice(i,1);this.invalidate();return true;}
+ AddTag(t:string){this.live();if(this.HasTag(t))return false;this.tags.push(t.toUpperCase());this.invalidate();return true;}
+ RemoveTag(t:string){this.live();const i=this.tags.indexOf(t.toUpperCase());if(i<0)return false;this.tags.splice(i,1);this.invalidate();return true;}
  get Tags():readonly string[]{return [...this.tags];}
  Prepare():void{
-  if(this.layout)return;
+  this.live();if(this.activeValid&&this.layout)return;
   const l=nativeFontLayout(this.data,this.mPointSize,this.mScale,this.tags);
   const images=new Map<number,Image|null>(),pixels=new Map<number,Pixels>();
-  let count=0;
-  for(const a of l.active){
+  let count=0;const sources=new Map<Image,Pixels>();
+  try{for(const a of l.active){
    if(!a.scaled){images.set(a.index,a.layer.image);continue;}
    if(!this.atlasFactory)throw Error('Native scaled font atlas raster requires CPU reference factory');
-   if(a.layer.image&&!a.layer.pixels)throw Error('Native scaled font atlas requires original decoded pixels');
+   const im=a.layer.image;
+   if(im&&this.owner&&!sources.has(im))sources.set(im,this.owner.readPixels(im));
+   const source=im&&this.owner?sources.get(im):a.layer.pixels;
+   if(im&&!source)throw Error('Native scaled font atlas requires readable source pixels');
    count+=a.width*a.height;if(!Number.isSafeInteger(count)||count>16*1024*1024)throw Error('Native scaled font total atlas limit');
-   const raw=buildNativeScaledFontPixels(a.layer.pixels??null,a.layer.glyphs.map(g=>g.rect),a.rects,a.width,a.height,this.forceWhite);
+   const raw=buildNativeScaledFontPixels(source??null,a.layer.glyphs.map(g=>g.rect),a.rects,a.width,a.height,this.forceWhite);
    pixels.set(a.index,raw);
    // A zero-area native atlas has no valid drawing commands; avoid
    // allocating an invalid texture in Web's positive-size Image API.
    images.set(a.index,a.width&&a.height?this.atlasFactory(raw):null);
-  }
-  // Commit only after all derived images are generated. Previously
-  // queued Graphics commands still own their old JS-backed Images.
-  this.activeImages=images;this.scaledPixels=pixels;
+  }}catch(e){this.retireScaled(images,pixels);throw e;}
+  // Commit only after all derived images are generated. Queued Web
+  // commands can still read retired atlases until explicit cleanup.
+  this.retireScaled(this.activeImages,this.scaledPixels);
+  this.activeImages=images;this.scaledPixels=pixels;this.activeValid=true;
   this.layout=l;this.mAscent=l.ascent;this.mAscentPadding=l.padding;this.mHeight=l.height;this.mLineSpacingOffset=l.lineSpacing;
  }
  /** Diagnostic copy of actual generated straight pixels, before upload. */
@@ -179,20 +219,23 @@ export class NativeLayeredImageFont extends Font{
  override Duplicate():NativeLayeredImageFont{
   // Avoid preparing default tags/point on duplicate, which might
   // select an inactive scaled layer. Retain lazy invalidation state.
+  this.live();
   const f=Object.create(NativeLayeredImageFont.prototype) as NativeLayeredImageFont;
-  Object.assign(f,this,{tags:[...this.tags]});
+  Object.assign(f,this,{tags:[...this.tags],disposed:false,activeImages:new Map<number,Image|null>(),scaledPixels:new Map<number,Pixels>()});
+  if(!this.activeValid)f.layout=undefined;
+  else f.activeImages=new Map(this.activeImages);
   // Native ActiveFontLayer copy calls SexyAppBase::CopyImage.
   // Fresh offscreen target takes the MemoryImage route, and does not
   // invoke Palletize. Copy the *current* generated pixels, including
   // cumulative truncation on repeated copies, not the original source.
-  if(this.layout?.active.some(a=>a.scaled)){
-   const pixels=new Map<number,Pixels>(),images=new Map(this.activeImages);
-   for(const [index,raw] of this.scaledPixels){
-    const copy=nativeSoftwareCopyPixels(raw);pixels.set(index,copy);
-    images.set(index,copy.width&&copy.height?this.atlasFactory!(copy,false):null);
-   }
-   f.activeImages=images;f.scaledPixels=pixels;
+  if(this.activeValid&&this.layout?.active.some(a=>a.scaled)){
+   // Do not inherit owned image entries until each new copy exists.
+   for(const index of this.scaledPixels.keys())f.activeImages.delete(index);
+   try{for(const [index,raw] of this.scaledPixels){
+    const copy=nativeSoftwareCopyPixels(raw);f.scaledPixels.set(index,copy);
+    f.activeImages.set(index,copy.width&&copy.height?this.atlasFactory!(copy,false):null);
+   }}catch(e){f.retireScaled(f.activeImages,f.scaledPixels);throw e;}
   }
-  return f;
+  this.owner?.retain();return f;
  }
 }
