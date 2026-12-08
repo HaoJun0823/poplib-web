@@ -3,6 +3,7 @@
 // DDI_FastBlt_NoAlpha and DDI_NormalBlt_Volatile. CPU subset.
 import {Color,Rect} from '../math.js';
 import type {Pixels} from './pixels.js';
+import {palletizeNativePixels,type NativePalletizedPixels} from '../native-texture.js';
 import {nativeSoftwareAlphaFlags,nativeSoftwareRLAlpha,type NativeSoftwareAlphaFlags} from './native-software-blt.js';
 import {nativeSurfaceAlphaWords,nativeSurfaceStretchPrepared,type NativeSurfaceStretchPlan,type NativePackedSurface,type NativeSurfaceFormat} from './native-surface-stretch.js';
 const F={
@@ -26,13 +27,15 @@ export function nativeSurfaceRLAdditive(words:Uint32Array,width:number,height:nu
   const i=y*width+x,c=(words[i]&0xffffff)?1:0;n=c===last?Math.min(n+1,255):1;last=c;out[i]=n;
  }}return out;
 }
-/** Scoped cache for owned, expanded CPU source pixels. No writable
+/** Scoped cache for owned raw or indexed CPU source pixels. No writable
  * external alias; replacePixels corresponds to BitsChanged. Native
  * DeleteNativeData retains RLAlpha but drops format-dependent caches.
  * Reject a format change until explicit DeleteNativeData, instead of
  * silently reinterpreting a stale native-format cache. */
 export class NativeSurfaceBltSource{
  protected pixels?:Pixels;
+ protected indexed?:NativePalletizedPixels;
+ protected wantPal=false;
  protected w:number;protected h:number;
  protected flags:NativeSoftwareAlphaFlags;
  protected forced:NativeSoftwareAlphaFlags|undefined;
@@ -51,29 +54,67 @@ export class NativeSurfaceBltSource{
  get height(){return this.h;}
  get cacheState(){return {dirty:this.dirty,nativeFormat:this.format??null,alpha:!!this.alphaRuns,additive:!!this.additiveRuns};}
  get lifecycleState(){return {...this.cacheState,hasBits:!!this.pixels,purgeRequested:this.purgeRequested,bytes:this.cacheBytes};}
- get cacheBytes(){return (this.pixels?.data.byteLength??0)+(this.native?.byteLength??0)+(this.alphaRuns?.byteLength??0)+(this.additiveRuns?.byteLength??0);}
+ get cacheBytes(){return (this.indexed?this.indexed.indices.byteLength+this.indexed.colors.byteLength:0)+(this.pixels?.data.byteLength??0)+(this.native?.byteLength??0)+(this.alphaRuns?.byteLength??0)+(this.additiveRuns?.byteLength??0);}
+ get paletteState(){return {indexed:!!this.indexed,wantPal:this.wantPal,colorCount:this.indexed?.colorCount??null};}
  get storedFlags():NativeSoftwareAlphaFlags{return {...(this.forced??this.flags)};}
  /** Actual native forced mode retains dirty state during CommitBits. */
  commit():NativeSoftwareAlphaFlags{
   if(this.forced)return {...this.forced};
-  if(this.dirty){this.flags=this.pixels?nativeSoftwareAlphaFlags(this.pixels):{hasTrans:true,hasAlpha:false};this.dirty=false;}
+  if(this.dirty){
+   if(this.pixels)this.flags=nativeSoftwareAlphaFlags(this.pixels);
+   else if(this.indexed){
+    let hasTrans=false,hasAlpha=false;
+    // Original CommitBits scans the entire palette, including unused
+    // entries. Our unused tail is deterministic zero, not native heap
+    // memory. Fresh successful Palletize does not reclassify flags.
+    for(const q of this.indexed.colors){const a=q>>>24;if(!a)hasTrans=true;else if(a!==255)hasAlpha=true;}
+    this.flags={hasTrans,hasAlpha};
+   }else this.flags={hasTrans:true,hasAlpha:false};
+   this.dirty=false;
+  }
   return {...this.flags};
  }
  replacePixels(p:Pixels){
   validatePixels(p);this.w=p.width;this.h=p.height;this.pixels={width:p.width,height:p.height,data:p.data.slice()};
-  this.dirty=true;this.deleteSoftwareBuffers();
+  this.indexed=undefined;this.dirty=true;this.deleteSoftwareBuffers();
  }
  /** Scoped raw MemoryImage software PurgeBits. The native alpha cache
   * is lossy; deliberately never called by budget-based cache eviction.
-  * Indexed palettes, D3D recovery and hardware surfaces are separate. */
+  * Indexed palettes retain their indices/table in the non-3D branch. */
  purgeBits(f:NativeSurfaceFormat){
   checkFormat(f);
   if(this.native&&this.format!==f)throw Error('Native format changed: deleteNativeData required');
   this.purgeRequested=true;
-  if(this.pixels){this.ensureNative(f);this.pixels=undefined;}
+  if(this.pixels||this.indexed){this.ensureNative(f);this.pixels=undefined;}
  }
- reinit(f:NativeSurfaceFormat){if(this.purgeRequested)this.purgeBits(f);}
+ reinit(f:NativeSurfaceFormat){if(this.wantPal)this.palletize();if(this.purgeRequested)this.purgeBits(f);}
+ /** Original lossless Quantize8Bit: retain flags and run buffers;
+  * success deletes raw and NativeAlpha; failure clears wantPal. */
+ palletize():boolean{
+  this.commit();if(this.indexed)return true;
+  const q=palletizeNativePixels(this.ensureBits());
+  if(!q){this.wantPal=false;return false;}
+  this.indexed=q;this.wantPal=true;this.pixels=undefined;
+  this.native=undefined;this.format=undefined;return true;
+ }
+ /** A read-only expanded copy for an algorithm whose original indexed
+  * branch reads the palette directly (not MemoryImage::GetBits).
+  * Non-indexed sources still execute the actual recovery lifecycle. */
+ indexedReadPixels():Pixels{
+  const q=this.indexed;
+  if(!q)return this.getPixels();
+  const data=new Uint8ClampedArray(this.w*this.h*4);
+  for(let i=0;i<q.indices.length;i++){
+   const v=q.colors[q.indices[i]],k=i*4;
+   data[k]=(v>>>16)&255;data[k+1]=(v>>>8)&255;data[k+2]=v&255;data[k+3]=v>>>24;
+  }
+  return {width:this.w,height:this.h,data};
+ }
  protected ensureBits():Pixels{
+  if(!this.pixels&&this.indexed){
+   this.pixels=this.indexedReadPixels();this.indexed=undefined;
+   this.native=undefined;this.format=undefined;
+  }
   if(!this.pixels){
    const data=new Uint8ClampedArray(this.w*this.h*4);
    if(this.native){
@@ -95,20 +136,37 @@ export class NativeSurfaceBltSource{
  }
  /** Copy for diagnostics; may restore the internal raw bits. */
  getPixels():Pixels{const p=this.ensureBits();return {width:p.width,height:p.height,data:p.data.slice()};}
- deleteNativeData(){this.ensureBits();this.native=undefined;this.format=undefined;this.additiveRuns=undefined;}
+ deleteNativeData(){if(!this.pixels&&!this.indexed)this.ensureBits();this.native=undefined;this.format=undefined;this.additiveRuns=undefined;}
  deleteSoftwareBuffers(){this.deleteNativeData();this.alphaRuns=undefined;}
  rawWord(i:number){this.checkIndex(i);const d=this.ensureBits().data,k=i*4;return u((d[k+3]<<24)|(d[k]<<16)|(d[k+1]<<8)|d[k+2]);}
  private checkIndex(i:number){if(!Number.isSafeInteger(i)||i<0||i>=this.width*this.height)throw Error('Native blit source index outside image');}
  protected ensureNative(f:NativeSurfaceFormat){
   checkFormat(f);
   if(this.native&&this.format!==f)throw Error('Native format changed: deleteNativeData required');
-  if(!this.native){this.commit();this.native=nativeSurfaceAlphaWords(this.ensureBits(),f);this.format=f;}
+  if(!this.native){
+   this.commit();
+   if(this.indexed){
+    const data=new Uint8ClampedArray(1024);
+    for(let i=0;i<256;i++){const q=this.indexed.colors[i];data.set([(q>>>16)&255,(q>>>8)&255,q&255,q>>>24],i*4);}
+    this.native=nativeSurfaceAlphaWords({width:256,height:1,data},f);
+   }else this.native=nativeSurfaceAlphaWords(this.ensureBits(),f);
+   this.format=f;
+  }
   return this.native;
  }
  private ensureAlpha(){
   this.commit();
   if(!this.alphaRuns){
-   if(!this.native)this.alphaRuns=nativeSoftwareRLAlpha(this.ensureBits());
+   if(this.indexed){
+    const q=this.indexed,out=new Uint8Array(q.indices.length);
+    for(let y=0;y<this.h;y++){let last=-1,n=0;
+     for(let x=this.w-1;x>=0;x--){
+      const i=y*this.w+x,a=q.colors[q.indices[i]]>>>24,c=a===0?0:a===255?1:2;
+      n=c===last?Math.min(n+1,255):1;last=c;out[i]=n;
+     }
+    }
+    this.alphaRuns=out;
+   }else if(!this.native)this.alphaRuns=nativeSoftwareRLAlpha(this.ensureBits());
    else{
     const words=this.native,out=new Uint8Array(words.length);
     for(let y=0;y<this.h;y++){let last=-1,n=0;
@@ -122,11 +180,20 @@ export class NativeSurfaceBltSource{
   }
   return this.alphaRuns;
  }
- private ensureAdd(f:NativeSurfaceFormat){return this.additiveRuns??=nativeSurfaceRLAdditive(this.ensureNative(f),this.width,this.height);}
+ private ensureAdd(f:NativeSurfaceFormat){
+  if(this.additiveRuns)return this.additiveRuns;
+  const words=this.ensureNative(f),q=this.indexed;
+  if(!q)return this.additiveRuns=nativeSurfaceRLAdditive(words,this.width,this.height);
+  const out=new Uint8Array(q.indices.length);
+  for(let y=0;y<this.h;y++){let last=-1,n=0;
+   for(let x=this.w-1;x>=0;x--){const i=y*this.w+x,c=(words[q.indices[i]]&0xffffff)?1:0;n=c===last?Math.min(n+1,255):1;last=c;out[i]=n;}
+  }
+  return this.additiveRuns=out;
+ }
  nativeWords(f:NativeSurfaceFormat){return this.ensureNative(f).slice();}
  rlAlpha(){return this.ensureAlpha().slice();}
  rlAdditive(f:NativeSurfaceFormat){this.ensureNative(f);return this.ensureAdd(f).slice();}
- nativeWord(f:NativeSurfaceFormat,i:number){this.checkIndex(i);return this.ensureNative(f)[i];}
+ nativeWord(f:NativeSurfaceFormat,i:number){this.checkIndex(i);return this.ensureNative(f)[this.indexed?this.indexed.indices[i]:i];}
  prepare(f:NativeSurfaceFormat,route:NativeSurfaceCpuRoute){
   this.commit();
   if(route==='volatile'||route==='no-lock')return;
@@ -148,27 +215,28 @@ export class NativeSurfaceBltSource{
   this.prepare(dst.format,route);
   const out=dst.data,fmt=dst.format,f=F[fmt],t=tint(c),w=this.w,sw=src.mWidth;
   const words=route==='volatile'?undefined:this.ensureNative(fmt);
-  const raw=route==='volatile'?this.ensureBits().data:undefined;
+  const indexed=this.indexed,indices=indexed?.indices;
+  const raw=route==='volatile'&&!indexed?this.ensureBits().data:undefined;
   const runs=route==='alpha'?this.alphaRuns:route==='additive'?this.additiveRuns:undefined;
   for(let y=0;y<src.mHeight;y++){
    let si=(src.mY+y)*w+src.mX,di=(dest.mY+y)*dst.pitch+dest.mX+(mirror?sw-1:0),left=sw;
    const step=mirror?-1:1;
-   if(route==='fast-no-alpha'&&!hasTrans&&!mirror){
+   if(route==='fast-no-alpha'&&!hasTrans&&!mirror&&!indices){
     out.set(words!.subarray(si,si+sw),di);continue;
    }
    while(left>0){
     if(route==='volatile'){
-     const k=si*4,a=u((raw![k+3]<<24)|(raw![k]<<16)|(raw![k+1]<<8)|raw![k+2]);
+     const k=si*4,a=indexed?indexed.colors[indexed.indices[si]]:u((raw![k+3]<<24)|(raw![k]<<16)|(raw![k+1]<<8)|raw![k+2]);
      out[di]=volatileWord(a,out[di],fmt);
     }else{
-     const a=words![si];
+     const a=words![indices?indices[si]:si];
      if(route==='alpha'&&!(a>>>24)||route==='additive'&&!(a&0xffffff)){
       const n=Math.min(left,runs![si]);si+=n;di+=n*step;left-=n;continue;
      }
      if(route==='alpha'&&t.white&&(a>>>24)===255&&!mirror){
       const n=Math.min(left,runs![si]);
-      if(n>=16)out.set(words!.subarray(si,si+n),di);
-      else for(let j=0;j<n;j++)out[di+j]=words![si+j];
+      if(n>=16&&!indices)out.set(words!.subarray(si,si+n),di);
+      else for(let j=0;j<n;j++)out[di+j]=words![indices?indices[si+j]:si+j];
       si+=n;di+=n;left-=n;continue;
      }
      if(route==='alpha')out[di]=alphaWord(a,out[di],f,t);
@@ -181,7 +249,7 @@ export class NativeSurfaceBltSource{
  }
  /** Execute a source-coordinate plan from this local packed cache. */
  stretchPrepared(dst:NativePackedSurface,plan:NativeSurfaceStretchPlan,originX:number,originY:number,c:Color,mode:0|1,mirror:boolean){
-  nativeSurfaceStretchPrepared(dst,plan,this.ensureNative(dst.format),this.w,this.h,originX,originY,c,mode,mirror);
+  nativeSurfaceStretchPrepared(dst,plan,this.ensureNative(dst.format),this.w,this.h,originX,originY,c,mode,mirror,this.indexed?.indices);
  }
 }
 export type NativeSurfaceCpuRoute='volatile'|'alpha'|'fast-no-alpha'|'additive'|'no-lock';

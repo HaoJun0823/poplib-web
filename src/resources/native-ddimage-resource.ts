@@ -48,7 +48,7 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
  get resourceFormat(){return this.deviceFormat;}
  get deviceCounts(){return {...this.counts};}
  get state(){
-  return {...this.lifecycleState,flags:this.storedFlags,surface:!!this.surface,wantSurface:this.wantSurface,
+  return {...this.lifecycleState,...this.paletteState,flags:this.storedFlags,surface:!!this.surface,wantSurface:this.wantSurface,
    videoMemory:this.videoMemory,firstPixelTrans:this.firstPixelTrans,noLock:this.noLock,surfaceSet:this.surfaceSet,
    lockCount:this.lockCount,colorKey:this.surface?.key??null,surfaceVideoMemory:this.surface?.videoMemory??null,
    surfaceBytes:this.surface?.packed.data.byteLength??0,disposed:this.disposed};
@@ -57,7 +57,8 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
  snapshot(){
   return {state:this.state,counts:this.deviceCounts,raw:this.pixels?.data.slice()??null,
    native:this.native?.slice()??null,alpha:this.alphaRuns?.slice()??null,additive:this.additiveRuns?.slice()??null,
-   surfaceWords:this.surface?.packed.data.slice()??null};
+   surfaceWords:this.surface?.packed.data.slice()??null,
+   indices:this.indexed?.indices.slice()??null,colors:this.indexed?.colors.slice()??null};
  }
  private live(){if(this.disposed)throw Error('DDImage resource disposed');}
  private unlocked(){this.live();if(this.lockCount)throw Error('DDImage resource is locked');}
@@ -81,6 +82,7 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
   this.live();if(this.surface)return true;
   const flags=this.commit();if(flags.hasAlpha)return false;
   this.wantSurface=true;
+  if(this.indexed)this.tryBits();
   this.surface=this.allocate();if(!this.surface)return false;
   // The native object retains its allocated surface on lock failure.
   if(!this.lockSurface())return false;
@@ -144,7 +146,7 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
  }
  deleteDDSurface(){
   this.unlocked();if(!this.surface)return;
-  if(!this.pixels)this.tryBits();
+  if(!this.pixels&&!this.indexed)this.tryBits();
   this.releaseSurface();
  }
  /** MemoryImage::PurgeBits fallback, but no reconstruction of a
@@ -153,22 +155,23 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
   this.unlocked();if(f!==this.deviceFormat)throw Error('DDImage device format mismatch');
   if(this.surfaceSet)return;
   this.purgeRequested=true;this.commit();
-  if(this.wantSurface&&this.generateDDSurface()){this.pixels=undefined;return;}
-  if(this.pixels){this.ensureNative(f);this.pixels=undefined;}
+  if(this.wantSurface&&this.generateDDSurface()){this.pixels=undefined;this.indexed=undefined;return;}
+  if(this.pixels||this.indexed){this.ensureNative(f);this.pixels=undefined;}
  }
  reinit(f:NativeSurfaceFormat=this.deviceFormat){
   this.unlocked();if(f!==this.deviceFormat)throw Error('DDImage device format mismatch');
+  if(this.wantPal)this.palletize();
   if(this.purgeRequested)this.purgeBits(f);
   if(this.wantSurface)this.generateDDSurface();
  }
  deleteNativeData(){
   this.unlocked();if(this.surfaceSet)return;
-  if(!this.pixels)this.tryBits();
+  if(!this.pixels&&!this.indexed)this.tryBits();
   this.native=undefined;this.format=undefined;this.additiveRuns=undefined;
   this.deleteDDSurface();
  }
  deleteSoftwareBuffers(){
-  this.unlocked();if(!this.pixels)this.tryBits();
+  this.unlocked();if(!this.pixels&&!this.indexed)this.tryBits();
   this.native=undefined;this.format=undefined;this.additiveRuns=undefined;this.alphaRuns=undefined;
  }
  deleteExtraBuffers(){
@@ -177,7 +180,7 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
  }
  deleteAllNonSurfaceData(){
   this.unlocked();
-  this.pixels=undefined;this.native=undefined;this.format=undefined;this.alphaRuns=undefined;this.additiveRuns=undefined;
+  this.pixels=undefined;this.indexed=undefined;this.native=undefined;this.format=undefined;this.alphaRuns=undefined;this.additiveRuns=undefined;
  }
  setVideoMemory(value:boolean){
   this.unlocked();if(value===this.videoMemory)return;
@@ -195,7 +198,7 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
   * snapshot; no borrowed COM pointer or device ownership is simulated. */
  attachSurface(p:NativePackedSurface,key:number|null=null){
   this.unlocked();
-  if(this.surface||p.width!==this.width||p.height!==this.height||p.format!==this.deviceFormat)
+  if(this.surface||this.indexed||p.width!==this.width||p.height!==this.height||p.format!==this.deviceFormat)
    throw Error('Invalid DDImage external surface');
   if(key!==null&&(!Number.isSafeInteger(key)||key<0||key>(p.format==='xrgb8888'?0xffffffff:0xffff)))
    throw Error('Invalid DDImage external color key');
@@ -209,12 +212,20 @@ export class NativeDDImageResource extends NativeSurfaceBltSource{
   // BitsChanged releases the surface without a recovery read.
   super.replacePixels(p);this.releaseSurface();
  }
- /** Apply fresh raw ResourceManager::DoLoadImage flags. The caller
-  * must have explicitly excluded Palletize (nopal). */
- loadResource(ddsurface:boolean,purge:boolean){
+ /** DDImage::Palletize drops an existing surface after successful
+  * conversion. A failed GetBits recovery leaves wantPal unchanged. */
+ palletize():boolean{
+  this.unlocked();this.commit();
+  if(!this.indexed&&!this.tryBits())return false;
+  if(!super.palletize())return false;
+  this.deleteDDSurface();return true;
+ }
+ /** ResourceManager::DoLoadImage representation selection. */
+ loadResource(ddsurface:boolean,purge:boolean,palletize=false){
   this.unlocked();const flags=this.commit();
   this.purgeRequested=purge;
   if(ddsurface&&!flags.hasAlpha){this.wantSurface=true;this.purgeRequested=true;}
+  if(palletize){if(this.surface)this.wantPal=true;else this.palletize();}
   if(this.purgeRequested)this.purgeBits();
  }
  /** Current software renderer: locked system-memory RGB target.

@@ -58,7 +58,7 @@ export class NativeSlowStretchWorkspace{
   this.horizontal=hh;this.vertical=vv;return [hv,vvView];
  }
 }
-function slow(src:Pixels,dest:Pixels,s:Rect,d:Rect,workspace?:NativeSlowStretchWorkspace):void{
+function slow(src:Pixels,dest:Pixels,s:Rect,d:Rect,workspace?:NativeSlowStretchWorkspace,indexedSource=false):void{
  if(src.data.buffer===dest.data.buffer)throw Error('Native software self-blit is unsupported');
  const sw=s.mWidth,sh=s.mHeight,dw=d.mWidth,dh=d.mHeight;
  const sx=Math.max(0,Math.floor(s.mX)),sy=Math.max(0,Math.floor(s.mY));
@@ -104,7 +104,7 @@ function slow(src:Pixels,dest:Pixels,s:Rect,d:Rect,workspace?:NativeSlowStretchW
    const row=y*pitch,base=(sy+y)*src.width*4;
    for(let x=0;x<dw;x++){
     const at=base+index[x],k=row+(x+1)*4,f1=first[x],f2=257-f1;
-    if(f1&&(at<0||at>ends)||f2&&(at+4<0||at+4>ends))throw Error('Native software stretch source sample outside image');
+    if(f1&&(at<0||at>ends||indexedSource&&at===ends)||f2&&(at+4<0||at+4>ends||indexedSource&&at+4===ends))throw Error('Native software stretch source sample outside image');
     if(at>=0&&at+7<ends){
      horz[k]=f1*data[at]+f2*data[at+4];horz[k+1]=f1*data[at+1]+f2*data[at+5];
      horz[k+2]=f1*data[at+2]+f2*data[at+6];horz[k+3]=f1*data[at+3]+f2*data[at+7];
@@ -213,7 +213,7 @@ export function buildNativeScaledFontPixels(src:Pixels|null,sourceRects:readonly
  * actual source/destination clipping. SlowStretchBlt ignores tint
  * and draw mode; DDImage subsequently Blt's this result with tint.
  * Returns null on empty intersection. */
-export function nativeSlowStretchTemporary(src:Pixels,s:Rect,d:Rect,clip:Rect,workspace?:NativeSlowStretchWorkspace):{pixels:Pixels;dest:Rect}|null{
+export function nativeSlowStretchTemporary(src:Pixels,s:Rect,d:Rect,clip:Rect,workspace?:NativeSlowStretchWorkspace,indexedSource=false):{pixels:Pixels;dest:Rect}|null{
  valid(src);contained(s,src);integerRect(d);integerRect(clip);
  const r=nativeStretchClip(s,d,clip);if(!r)return null;
  const {mWidth:width,mHeight:height}=r.dest;
@@ -229,6 +229,6 @@ export function nativeSlowStretchTemporary(src:Pixels,s:Rect,d:Rect,clip:Rect,wo
    const i=((r.src.mY+y)*src.width+r.src.mX+x)*4,j=(y*width+x)*4,a=raw[i+3];
    out[j]=(raw[i]*a)>>>8;out[j+1]=(raw[i+1]*a)>>>8;out[j+2]=(raw[i+2]*a)>>>8;out[j+3]=a;
   }
- }else slow(src,pixels,r.src,new Rect(0,0,width,height),workspace);
+ }else slow(src,pixels,r.src,new Rect(0,0,width,height),workspace,indexedSource);
  return {pixels,dest:r.dest};
 }

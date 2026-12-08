@@ -2,6 +2,7 @@
 // ResourceManager::LoadAlphaImage/LoadAlphaGridImage and ImageLib::GetImage.
 import {assetDir,assetPath,joinAssetPath} from './manifest.js';
 import {Image} from '../image.js';
+import {NativeSharedImageCache} from './native-shared-image.js';
 export interface Pixels{width:number;height:number;data:Uint8ClampedArray;}
 export interface AssetSource{
   /** Return null ONLY for a missing file; decoding failures must reject. */
@@ -63,6 +64,7 @@ export function composeBackgroundMask(background:Pixels,mask:Pixels,x:number,y:n
 }
 /** Per-request image creation; decoded resources never mutate their input pixel buffers. */
 export class ImageLoader{
+  private readonly shared=new NativeSharedImageCache<Image>(image=>this.dispose(image));
   constructor(public readonly source:AssetSource,private readonly factory:ImageFactory,
     private readonly release?:(image:Image)=>void,private readonly nativeResourceAlpha=false,
     readonly nativeFontAtlasFactory?:NativeFontAtlasFactory,
@@ -120,6 +122,29 @@ export class ImageLoader{
     catch(e){this.release?.(image);throw e;}
     return {image,pixels};
   }
+  /** Original ImageRes shared path, opt-in. Decode and alpha masks
+   * are performed on first acquisition only; existing images receive
+   * current resource metadata and representation flags. Font loaders
+   * keep their existing separate ownership path. */
+  async acquireSharedResource(path:string,options:ImageOptions={}){
+    path=assetPath(path);
+    if(path.startsWith('!'))throw Error('Special shared image path not supported');
+    const q=await this.shared.acquire(path,options.variant??'',()=>this.load(path,options));
+    const image=q.ref.value;
+    if(!image){q.ref.release();throw Error('Shared image not found: '+path);}
+    try{
+      if(!q.isNew){
+        const cols=options.cols??1,rows=options.rows??1;
+        if(!Number.isSafeInteger(cols)||!Number.isSafeInteger(rows)||cols<1||rows<1||cols>image.mWidth||rows>image.mHeight)
+          throw Error('Image grid exceeds shared image: '+path);
+        image.mNumCols=cols;image.mNumRows=rows;
+        this.configureResource?.(image,options);
+      }
+      return {image,ref:q.ref,isNew:q.isNew};
+    }catch(e){q.ref.release();throw e;}
+  }
+  cleanSharedResources(){return this.shared.clean();}
+  get sharedResourceState(){return this.shared.state;}
   /** Derive a renderer-owned overlay from two local resource definitions. */
   async loadBackgroundMask(backgroundPath:string,backgroundOptions:ImageOptions,maskPath:string,maskOptions:ImageOptions,x:number,y:number):Promise<Image>{
     const background=await this.resolvePixels(backgroundPath,backgroundOptions);

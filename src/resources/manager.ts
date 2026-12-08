@@ -4,6 +4,7 @@ import {Font} from '../font.js';
 import {ImageFont,loadNativeLayeredImageFont} from './imagefont.js';
 import {NativeLayeredImageFont} from './native-font.js';
 import {ImageLoader,type ImageOptions} from './pixels.js';
+import type {NativeSharedImageRef} from './native-shared-image.js';
 import {NativeTextureFlags} from '../native-texture.js';
 import {ResourceManifest,type ResourceKind,type ResourceSpec,hasAttribute,assetPath} from './manifest.js';
 type Value=Image|Font|number;
@@ -42,11 +43,12 @@ export class ResourceManager{
   private loaded=new Map<string,Value>();
   private loadedGroups=new Set<string>();
   private images=new Set<Image>();
+  private sharedRefs=new Map<string,NativeSharedImageRef<Image>>();
   private busy=false;private disposed=false;private error='';
   private fontDecorator?: (id:string,font:Font)=>Font;
   private decorated=new WeakMap<Font,Font>();
   SetFontDecorator(decorator?: (id:string,font:Font)=>Font){this.idle();this.fontDecorator=decorator;this.decorated=new WeakMap();}
-  constructor(public readonly imageLoader:ImageLoader,private readonly soundLoader?:SoundLoader,private readonly nativeLayeredFonts=false){}
+  constructor(public readonly imageLoader:ImageLoader,private readonly soundLoader?:SoundLoader,private readonly nativeLayeredFonts=false,private readonly nativeSharedImages=false){}
   private idle():void{if(this.disposed)throw new Error('ResourceManager disposed');if(this.busy)throw new Error('ResourceManager busy');}
   ParseResources(xml:string):boolean{
     this.idle();this.error='';
@@ -83,7 +85,10 @@ export class ResourceManager{
   ReplaceFont(id:string,font:Font):boolean{return this.replace('Font',id,font);}
   ReplaceSound(id:string,sound:number):boolean{return this.replace('Sound',id,sound);}
   private replace(kind:ResourceKind,id:string,value:Value):boolean{
-    this.idle();const k=key(kind,id);if(!this.specs.has(k))return false;this.loaded.set(k,value);return true;
+    this.idle();const k=key(kind,id);if(!this.specs.has(k))return false;
+    // Retaining the same image cannot invalidate its active lease.
+    if(this.loaded.get(k)!==value){this.sharedRefs.get(k)?.release();this.sharedRefs.delete(k);}
+    this.loaded.set(k,value);return true;
   }
   private imageOptions(spec:ResourceSpec):ImageOptions{
     const a=spec.attributes,alphaColor=a.alphacolor===undefined?0xffffff:parseInt(a.alphacolor.replace(/^0x/i,''),16);
@@ -110,7 +115,8 @@ export class ResourceManager{
     try{
       const image=await this.imageLoader.loadBackgroundMask(background.path,this.imageOptions(background),
         mask.path,this.imageOptions(mask),x,y);
-      this.images.add(image);this.loaded.set(key('Image',maskId),image);return image;
+      const k=key('Image',maskId);this.sharedRefs.get(k)?.release();this.sharedRefs.delete(k);
+      this.images.add(image);this.loaded.set(k,image);return image;
     }finally{this.busy=false;}
   }
   private async loadSpec(spec:ResourceSpec):Promise<Value>{
@@ -121,8 +127,15 @@ export class ResourceManager{
     let value:Value;
     if(spec.kind==='Image'){
       const info=anim(spec);
-      const image=await this.imageLoader.load(spec.path,this.imageOptions(spec));
-      image.mAnimInfo=info;this.images.add(image);value=image;
+      if(this.nativeSharedImages){
+        const q=await this.imageLoader.acquireSharedResource(spec.path,this.imageOptions(spec));
+        // Original only replaces AnimInfo for a non-None animation.
+        if(info)q.image.mAnimInfo=info;
+        this.sharedRefs.set(k,q.ref);value=q.image;
+      }else{
+        const image=await this.imageLoader.load(spec.path,this.imageOptions(spec));
+        image.mAnimInfo=info;this.images.add(image);value=image;
+      }
     }else if(spec.kind==='Font'){
       if(a.tags?.trim()&&!this.nativeLayeredFonts)throw new Error('ImageFont layer tags are not implemented');
       if(spec.path.startsWith('!ref:')){
@@ -181,13 +194,24 @@ export class ResourceManager{
   }
   DeleteResources(group?:string):void{
     this.idle();
-    for(const r of this.GetResources(group))this.loaded.delete(key(r.kind,r.id));
+    for(const r of this.GetResources(group)){
+      const k=key(r.kind,r.id);this.loaded.delete(k);
+      this.sharedRefs.get(k)?.release();this.sharedRefs.delete(k);
+    }
     if(group===undefined)this.loadedGroups.clear();else this.loadedGroups.delete(group);
+  }
+  /** Explicit native-style cleanup boundary. Direct Image consumers
+   * are borrowed; do not call while they still use a zero-ref image. */
+  CleanSharedImages(){this.idle();return this.imageLoader.cleanSharedResources();}
+  /** Retain an explicitly owned reference across group unload/cleanup. */
+  RetainSharedImage(id:string):NativeSharedImageRef<Image>|null{
+    this.idle();return this.sharedRefs.get(key('Image',id))?.copy()??null;
   }
   /** Call after stopping the application and removing all image consumers. */
   Dispose():void{
     this.idle();this.loaded.clear();this.loadedGroups.clear();
     for(const image of this.images)this.imageLoader.dispose(image);
-    this.images.clear();this.disposed=true;
+    this.images.clear();for(const ref of this.sharedRefs.values())ref.release();this.sharedRefs.clear();
+    if(this.nativeSharedImages)this.imageLoader.cleanSharedResources();this.disposed=true;
   }
 }

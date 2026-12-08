@@ -83,12 +83,13 @@ export function nativeSurfaceStretchGeometry(width:number,height:number,dst:Nati
 /** A prepared source-word rectangle. The plan retains the original
  * global fixed-point coordinates, not a re-rounded cropped geometry. */
 export function nativeSurfaceStretchPrepared(dst:NativePackedSurface,plan:NativeSurfaceStretchPlan,native:Uint32Array,
- width:number,height:number,originX:number,originY:number,color:Color,mode:0|1,mirror:boolean):void{
+ width:number,height:number,originX:number,originY:number,color:Color,mode:0|1,mirror:boolean,indices?:Uint8Array):void{
  surfaceValid(dst);
  const {dest:q,xs,ys}=plan;
  if(!contained(q,dst.width,dst.height)||xs.length!==q.mWidth||ys.length!==q.mHeight||
   ![width,height,originX,originY].every(v=>Number.isSafeInteger(v)&&v>=0)||
-  !(native instanceof Uint32Array)||native.length!==width*height||native.buffer===dst.data.buffer||
+  !(native instanceof Uint32Array)||native.length!==(indices?256:width*height)||native.buffer===dst.data.buffer||
+  indices&&(!(indices instanceof Uint8Array)||indices.length!==width*height||indices.buffer===dst.data.buffer)||
   ![color.mRed,color.mGreen,color.mBlue,color.mAlpha].every(v=>Number.isInteger(v)&&v>=0&&v<=255)||mode!==0&&mode!==1||
   xs.some(x=>!Number.isSafeInteger(x)||x<originX||x>=originX+width)||ys.some(y=>!Number.isSafeInteger(y)||y<originY||y>=originY+height))
   throw Error('Prepared stretch source outside cache');
@@ -97,7 +98,7 @@ export function nativeSurfaceStretchPrepared(dst:NativePackedSurface,plan:Native
  const tint=[color.mRed,color.mGreen,color.mBlue].map(c=>Math.trunc(c*color.mAlpha/255));
  for(let y=0;y<ys.length;y++)for(let x=0;x<xs.length;x++){
   const at=(q.mY+y)*dst.pitch+q.mX+(mirror?q.mWidth-1-x:x);
-  const a=native[(ys[y]-originY)*width+xs[x]-originX],b=dst.data[at];let result=0;
+  const i=(ys[y]-originY)*width+xs[x]-originX,a=native[indices?indices[i]:i],b=dst.data[at];let result=0;
   if(mode===0){
    const alpha=white?a>>>24:Math.trunc((a>>>24)*color.mAlpha/255);
    if(!alpha)continue;

@@ -48,7 +48,7 @@ function operation(c:ImageCommand):SoftwareImageOperation{
 }
 export type NativeSoftwareRoute='integer'|'mirror'|'fast-stretch'|'mirror-stretch'|'slow-stretch'|'float'|'rotate'|'fill'|'line'|'lineAA'|'matrix'|'triangles'|'surface-copy'|'surface-stretch-copy';
 export interface NativeSoftwareStats{commands:number;skipped:number;integerCoercions:number;routes:Partial<Record<NativeSoftwareRoute,number>>;}
-export interface NativeSoftwareCacheOptions{maxBytes?:number;maxEntries?:number;clipLargeSources?:boolean;reuseStretchWorkspace?:boolean;nativeResourceLifecycle?:boolean;}
+export interface NativeSoftwareCacheOptions{maxBytes?:number;maxEntries?:number;clipLargeSources?:boolean;reuseStretchWorkspace?:boolean;nativeResourceLifecycle?:boolean;nativeIndexedResources?:boolean;}
 export interface NativeSoftwareCacheStats{
  bytes:number;entries:number;maxBytes:number;maxEntries:number;peakBytes:number;
  hits:number;misses:number;evictions:number;oversize:number;invalidations:number;
@@ -223,10 +223,10 @@ export class NativeSoftwareSurface{
     const route=r.stretchTo(this.target,s,d,clip,c.color,c.mode,c.mirror);
     this.hit(route==='surface-stretch-copy'?route:c.mirror?'mirror-stretch':'fast-stretch');return;
    }
-   // The native slow temporary stage actually calls source GetBits.
+   // Native slow stretch reads indices directly when present, else GetBits.
    // No cached scaled derivative may outlive a source state change.
    const region=nativeStretchClip(s,d,clip);if(!region){this.skip();return;}
-   const tmp=nativeSlowStretchTemporary(r.getPixels(),s,d,clip,this.workspace)!;
+   const tmp=nativeSlowStretchTemporary(r.indexedReadPixels(),s,d,clip,this.workspace,r.paletteState.indexed)!;
    nativeSurfaceBlt(new NativeSurfaceBltSource(tmp.pixels,undefined,'take'),this.target,tmp.dest.mX,tmp.dest.mY,
     new Rect(0,0,tmp.pixels.width,tmp.pixels.height),c.color,c.mode,clip);
    this.hit('slow-stretch');return;
@@ -234,7 +234,7 @@ export class NativeSoftwareSurface{
   if(op!=='float'&&op!=='rotate')throw Error('Unknown software image operation');
   if(c.mirror||c.src.mWidth!==c.dest.mWidth||c.src.mHeight!==c.dest.mHeight)throw Error('Unsupported combined software transform');
   if(op==='float'&&(c.rotation!==0||c.cx!==0||c.cy!==0))throw Error('Invalid float blit metadata');
-  r.commit();nativePackedRotate(r.getPixels(),this.target,c.dest.mX,c.dest.mY,s,-c.rotation*Math.PI/180,c.cx,c.cy,clip,c.color,c.mode);
+  r.commit();nativePackedRotate(r.indexedReadPixels(),this.target,c.dest.mX,c.dest.mY,s,-c.rotation*Math.PI/180,c.cx,c.cy,clip,c.color,c.mode);
   this.hit(op);
  }
  private drawImage(c:ImageCommand,clip:Rect){
@@ -355,10 +355,12 @@ export class NativeSoftwareReferenceRenderer implements Renderer{
  private readonly frame:ImageData;
  private disposed=false;
  private readonly nativeResourceLifecycle:boolean;
+ private readonly nativeIndexedResources:boolean;
  private readonly resources=new Map<Image,NativeDDImageResource>();
  private skippedPaletteResources=0;
  constructor(public readonly width:number,public readonly height:number,format:NativeSurfaceFormat='xrgb8888',cacheOptions:NativeSoftwareCacheOptions={}){
-  this.nativeResourceLifecycle=!!cacheOptions.nativeResourceLifecycle;
+  this.nativeResourceLifecycle=!!cacheOptions.nativeResourceLifecycle||!!cacheOptions.nativeIndexedResources;
+  this.nativeIndexedResources=!!cacheOptions.nativeIndexedResources;
   this.surface=new NativeSoftwareSurface(width,height,format,cacheOptions);
   this.canvas=document.createElement('canvas');this.canvas.width=width;this.canvas.height=height;
   const ctx=this.canvas.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas2D unavailable');this.ctx=ctx;this.frame=new ImageData(this.surface.data,width,height);
@@ -372,24 +374,28 @@ export class NativeSoftwareReferenceRenderer implements Renderer{
   const ctx=canvas.getContext('2d');if(!ctx)throw Error('Canvas2D unavailable');
   const i=this.fromPixels(ctx.getImageData(0,0,canvas.width,canvas.height));i.mNumCols=cols;i.mNumRows=rows;return i;
  }
- /** Only explicit raw (nopal) resources with original lifecycle
-  * flags use the experimental stateful representation. Ordinary
-  * images, generated font atlases, and palette resources are unchanged. */
+ /** Raw profile: explicit nopal lifecycle resources only.
+  * Indexed profile: also attempt original lossless Palletize for
+  * resources requesting it. Generated font atlases remain separate. */
  configureNativeResource(i:Image,options:ImageOptions){
-  if(!this.nativeResourceLifecycle||!options.nativeDDSurface&&!options.nativePurgeBits)return;
-  if(options.nativePalletize!==false){this.skippedPaletteResources++;return;}
+  if(!this.nativeResourceLifecycle)return;
+  const existing=this.resources.get(i);
+  if(existing){
+   existing.loadResource(!!options.nativeDDSurface,!!options.nativePurgeBits,this.nativeIndexedResources&&options.nativePalletize===true);return;
+  }
+  if(!options.nativeDDSurface&&!options.nativePurgeBits&&!(this.nativeIndexedResources&&options.nativePalletize===true))return;
+  if(!this.nativeIndexedResources&&options.nativePalletize!==false){this.skippedPaletteResources++;return;}
   if(this.disposed)throw Error('Renderer is destroyed');
-  if(this.resources.has(i))throw Error('DDImage resource already configured');
   const p=i.source as Pixels;validPixels(p);
   const r=new NativeDDImageResource(p,this.surface.format);
-  try{r.loadResource(!!options.nativeDDSurface,!!options.nativePurgeBits);}
+  try{r.loadResource(!!options.nativeDDSurface,!!options.nativePurgeBits,this.nativeIndexedResources&&options.nativePalletize===true);}
   catch(e){r.dispose();throw e;}
   this.surface.releaseImage(i);i.source=r;this.resources.set(i,r);
  }
  get nativeResourceStats(){
-  let rawAndNativeBytes=0,surfaceBytes=0;
-  for(const r of this.resources.values()){rawAndNativeBytes+=r.cacheBytes;surfaceBytes+=r.state.surfaceBytes;}
-  return {configured:this.resources.size,skippedPaletteResources:this.skippedPaletteResources,rawAndNativeBytes,surfaceBytes};
+  let rawAndNativeBytes=0,surfaceBytes=0,indexed=0,paletteBytes=0;
+  for(const r of this.resources.values()){rawAndNativeBytes+=r.cacheBytes;surfaceBytes+=r.state.surfaceBytes;if(r.paletteState.indexed){indexed++;paletteBytes+=r.width*r.height+1024;}}
+  return {configured:this.resources.size,skippedPaletteResources:this.skippedPaletteResources,rawAndNativeBytes,surfaceBytes,indexed,paletteBytes};
  }
  releaseImage(i:Image){
   this.surface.releaseImage(i);

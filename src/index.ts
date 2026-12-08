@@ -31,6 +31,7 @@ export * from './resources/native-swtri.js';
 export * from './native-software-renderer.js';
 export * from './resources/native-ddimage-surface.js';
 export * from './resources/native-ddimage-resource.js';
+export * from './resources/native-shared-image.js';
 export * from './resources/web-audio.js';
 export * from './resources/music.js';
 export * from './resources/openmpt.js';
