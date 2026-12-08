@@ -39,7 +39,26 @@ export function nativeSoftwareStretchBlt(src:Pixels,dest:Pixels,s:Rect,d:Rect):v
  if(!s.mWidth||!s.mHeight||!d.mWidth||!d.mHeight)return;
  slow(src,dest,s,d);
 }
-function slow(src:Pixels,dest:Pixels,s:Rect,d:Rect):void{
+/** Two bounded reusable accumulator buffers, only for synchronous
+ * slow stretch. At most 8 MiB retained; larger requests use transient
+ * arrays. Each acquired view is zeroed exactly like native new+memset. */
+export class NativeSlowStretchWorkspace{
+ private horizontal=new Uint32Array(0);
+ private vertical=new Uint32Array(0);
+ get bytes(){return this.horizontal.byteLength+this.vertical.byteLength;}
+ clear(){this.horizontal=new Uint32Array(0);this.vertical=new Uint32Array(0);}
+ acquire(h:number,v:number):[Uint32Array,Uint32Array]{
+  if(![h,v].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=MAX_WORK))throw Error('Native software stretch work limit');
+  const get=(a:Uint32Array,n:number)=>{
+   if(n>1048576)return [a,new Uint32Array(n)] as const;
+   if(a.length<n)a=new Uint32Array(2**Math.ceil(Math.log2(Math.max(1,n))));
+   const view=a.subarray(0,n);view.fill(0);return [a,view] as const;
+  };
+  const [hh,hv]=get(this.horizontal,h),[vv,vvView]=get(this.vertical,v);
+  this.horizontal=hh;this.vertical=vv;return [hv,vvView];
+ }
+}
+function slow(src:Pixels,dest:Pixels,s:Rect,d:Rect,workspace?:NativeSlowStretchWorkspace):void{
  if(src.data.buffer===dest.data.buffer)throw Error('Native software self-blit is unsupported');
  const sw=s.mWidth,sh=s.mHeight,dw=d.mWidth,dh=d.mHeight;
  const sx=Math.max(0,Math.floor(s.mX)),sy=Math.max(0,Math.floor(s.mY));
@@ -55,35 +74,46 @@ function slow(src:Pixels,dest:Pixels,s:Rect,d:Rect):void{
  // Original includes a one-column/row leading border and four extra
  // columns/rows. Keep the leading border and exact accumulator widths;
  // skip writes to the discarded far border and its out-of-bounds reads.
- const pitch=(dw+4)*4,horz=new Uint32Array(pitch*ih),out=new Uint32Array(pitch*(dh+4));
+ const pitch=(dw+4)*4;
+ const [horz,out]=workspace?workspace.acquire(pitch*ih,pitch*(dh+4)):[new Uint32Array(pitch*ih),new Uint32Array(pitch*(dh+4))];
+ const data=src.data;
  if(sw>=dw){
   const factor=dw/sw,offset=1+(sx-s.mX)*factor;
+  const index=new Int32Array(iw),first=new Int32Array(iw),second=new Int32Array(iw);
   for(let x=0;x<iw;x++){
    const a=factor*x+offset,b=a+factor,i=Math.trunc(a),j=Math.trunc(b);
-   const f1=Math.trunc(257*(i===j?factor:j-a)),f2=i===j?0:Math.trunc(257*(b-j));
-   for(let y=0;y<ih;y++){
-    const at=((sy+y)*src.width+sx+x)*4;
-    const k=y*pitch+i*4;
-    for(let c=0;c<4;c++){horz[k+c]+=f1*src.data[at+c];if(f2)horz[k+c+4]+=f2*src.data[at+c];}
+   index[x]=i*4;first[x]=Math.trunc(257*(i===j?factor:j-a));second[x]=i===j?0:Math.trunc(257*(b-j));
+  }
+  for(let y=0;y<ih;y++){
+   const base=((sy+y)*src.width+sx)*4,row=y*pitch;
+   for(let x=0;x<iw;x++){
+    const at=base+x*4,k=row+index[x],f1=first[x],f2=second[x];
+    const r=data[at],g=data[at+1],b=data[at+2],a=data[at+3];
+    horz[k]+=f1*r;horz[k+1]+=f1*g;horz[k+2]+=f1*b;horz[k+3]+=f1*a;
+    if(f2){horz[k+4]+=f2*r;horz[k+5]+=f2*g;horz[k+6]+=f2*b;horz[k+7]+=f2*a;}
    }
   }
  }else{
-  const factor=dw!==1?(sw-1)/(dw-1):sw/dw;
-  for(let x=1;x<=dw;x++){
-   const u=(x-1)*factor+s.mX,i=Math.trunc(u),f1=weight(Math.trunc(257*(1-(u-i))),257),f2=257-f1;
-   for(let y=0;y<ih;y++){
-    const at=((sy+y)*src.width+i)*4,k=y*pitch+x*4;
-    // Raw MemoryImage::GetBits allocates one extra MEMORYCHECK_ID
-    // word. A double-precision endpoint can leave a nonzero weight
-    // on that exact word (e.g. 80 -> 154). Do not clamp it to the
-    // last image pixel; beyond the allocated sentinel remains invalid.
-    const end=src.data.length;
-    if(f1&&(at<0||at>end)||f2&&(at+4<0||at+4>end))throw Error('Native software stretch source sample outside image');
-    if(at===end||at+4===end){
-     const sentinel=[238,250,222,75]; // RGBA of 0x4beefade
-     for(let c=0;c<4;c++)horz[k+c]=(f1?f1*(at===end?sentinel[c]:src.data[at+c]):0)+
-      (f2?f2*(at+4===end?sentinel[c]:src.data[at+c+4]):0);
-    }else for(let c=0;c<4;c++)horz[k+c]=(f1?f1*src.data[at+c]:0)+(f2?f2*src.data[at+c+4]:0);
+  const factor=dw!==1?(sw-1)/(dw-1):sw/dw,ends=data.length;
+  const index=new Int32Array(dw),first=new Int32Array(dw);
+  for(let x=0;x<dw;x++){
+   const u=x*factor+s.mX,i=Math.trunc(u);
+   index[x]=i*4;first[x]=weight(Math.trunc(257*(1-(u-i))),257);
+  }
+  for(let y=0;y<ih;y++){
+   const row=y*pitch,base=(sy+y)*src.width*4;
+   for(let x=0;x<dw;x++){
+    const at=base+index[x],k=row+(x+1)*4,f1=first[x],f2=257-f1;
+    if(f1&&(at<0||at>ends)||f2&&(at+4<0||at+4>ends))throw Error('Native software stretch source sample outside image');
+    if(at>=0&&at+7<ends){
+     horz[k]=f1*data[at]+f2*data[at+4];horz[k+1]=f1*data[at+1]+f2*data[at+5];
+     horz[k+2]=f1*data[at+2]+f2*data[at+6];horz[k+3]=f1*data[at+3]+f2*data[at+7];
+    }else{
+     // One allocated raw MemoryImage sentinel, not an edge clamp.
+     const sentinel=[238,250,222,75];
+     for(let c=0;c<4;c++)horz[k+c]=(f1?f1*(at===ends?sentinel[c]:data[at+c]):0)+
+      (f2?f2*(at+4===ends?sentinel[c]:data[at+c+4]):0);
+    }
    }
   }
  }
@@ -183,12 +213,22 @@ export function buildNativeScaledFontPixels(src:Pixels|null,sourceRects:readonly
  * actual source/destination clipping. SlowStretchBlt ignores tint
  * and draw mode; DDImage subsequently Blt's this result with tint.
  * Returns null on empty intersection. */
-export function nativeSlowStretchTemporary(src:Pixels,s:Rect,d:Rect,clip:Rect):{pixels:Pixels;dest:Rect}|null{
+export function nativeSlowStretchTemporary(src:Pixels,s:Rect,d:Rect,clip:Rect,workspace?:NativeSlowStretchWorkspace):{pixels:Pixels;dest:Rect}|null{
  valid(src);contained(s,src);integerRect(d);integerRect(clip);
  const r=nativeStretchClip(s,d,clip);if(!r)return null;
  const {mWidth:width,mHeight:height}=r.dest;
  if(width*height>MAX_PIXELS)throw Error('Native slow stretch temporary limit');
  const pixels={width,height,data:new Uint8ClampedArray(width*height*4)};
- slow(src,pixels,r.src,new Rect(0,0,width,height));
+ // At integral 1:1 effective geometry, horizontal 257 and vertical
+ // 256 weights yield the original source byte after >>16. The zero
+ // initialized temporary still applies the original a/256 RGB blend.
+ if(r.src.mWidth===width&&r.src.mHeight===height&&Number.isInteger(r.src.mX)&&Number.isInteger(r.src.mY)&&
+    r.src.mX>=0&&r.src.mY>=0&&r.src.mX+width<=src.width&&r.src.mY+height<=src.height){
+  const out=pixels.data,raw=src.data;
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+   const i=((r.src.mY+y)*src.width+r.src.mX+x)*4,j=(y*width+x)*4,a=raw[i+3];
+   out[j]=(raw[i]*a)>>>8;out[j+1]=(raw[i+1]*a)>>>8;out[j+2]=(raw[i+2]*a)>>>8;out[j+3]=a;
+  }
+ }else slow(src,pixels,r.src,new Rect(0,0,width,height),workspace);
  return {pixels,dest:r.dest};
 }

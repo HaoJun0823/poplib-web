@@ -167,7 +167,9 @@ export class NativeSurfaceBltSource{
      }
      if(route==='alpha'&&t.white&&(a>>>24)===255&&!mirror){
       const n=Math.min(left,runs![si]);
-      out.set(words!.subarray(si,si+n),di);si+=n;di+=n;left-=n;continue;
+      if(n>=16)out.set(words!.subarray(si,si+n),di);
+      else for(let j=0;j<n;j++)out[di+j]=words![si+j];
+      si+=n;di+=n;left-=n;continue;
      }
      if(route==='alpha')out[di]=alphaWord(a,out[di],f,t);
      else if(route==='additive')out[di]=additiveWord(a,out[di],f,t);

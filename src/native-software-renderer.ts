@@ -5,9 +5,9 @@ import {Color,Rect} from './math.js';
 import {Image} from './image.js';
 import type {DrawCommand,Renderer,SoftwareImageOperation} from './graphics.js';
 import type {Pixels} from './resources/pixels.js';
-import {NativeSurfaceBltSource,nativeSurfaceBlt} from './resources/native-surface-blt.js';
+import {NativeSurfaceBltSource,nativeSurfaceBlt,nativeIntegerBltClip} from './resources/native-surface-blt.js';
 import {nativeSurfaceStretchPlan,type NativePackedSurface,type NativeSurfaceFormat} from './resources/native-surface-stretch.js';
-import {nativeSlowStretchTemporary,nativeStretchClip} from './resources/native-software-stretch.js';
+import {nativeSlowStretchTemporary,nativeStretchClip,NativeSlowStretchWorkspace} from './resources/native-software-stretch.js';
 import {nativeSoftwareAlphaFlags,type NativeSoftwareAlphaFlags} from './resources/native-software-blt.js';
 import {nativePackedPrimitive} from './resources/native-software-primitives.js';
 import {nativePackedRotate} from './resources/native-software-rotation.js';
@@ -16,6 +16,21 @@ import type {NativeSWVertex} from './resources/native-software-transform.js';
 const MAX=16*1024*1024,T=Math.trunc;
 type ImageCommand=Extract<DrawCommand,{kind:'image'}>;
 const formats=['xrgb8888','rgb565','rgb555'] as const;
+const littleEndian=new Uint8Array(Uint32Array.of(1).buffer)[0]===1;
+const presentTables=new Map<NativeSurfaceFormat,Uint32Array>();
+function presentTable(format:NativeSurfaceFormat){
+ let table=presentTables.get(format);
+ if(!table){
+  table=new Uint32Array(65536);
+  for(let q=0;q<65536;q++){
+   const r=Math.round(((q>>>(format==='rgb565'?11:10))&31)*255/31),
+    g=Math.round(((q>>>5)&(format==='rgb565'?63:31))*255/(format==='rgb565'?63:31)),b=Math.round((q&31)*255/31);
+   table[q]=(255<<24)|(b<<16)|(g<<8)|r;
+  }
+  presentTables.set(format,table);
+ }
+ return table;
+}
 const rect=(r:Rect)=>new Rect(T(r.mX),T(r.mY),T(r.mWidth),T(r.mHeight));
 function validPixels(p:Pixels){
  if(!p||![p.width,p.height].every(n=>Number.isSafeInteger(n)&&n>0&&n<=8192)||p.width*p.height>MAX||
@@ -32,11 +47,12 @@ function operation(c:ImageCommand):SoftwareImageOperation{
 }
 export type NativeSoftwareRoute='integer'|'mirror'|'fast-stretch'|'mirror-stretch'|'slow-stretch'|'float'|'rotate'|'fill'|'line'|'lineAA'|'matrix'|'triangles';
 export interface NativeSoftwareStats{commands:number;skipped:number;integerCoercions:number;routes:Partial<Record<NativeSoftwareRoute,number>>;}
-export interface NativeSoftwareCacheOptions{maxBytes?:number;maxEntries?:number;}
+export interface NativeSoftwareCacheOptions{maxBytes?:number;maxEntries?:number;clipLargeSources?:boolean;reuseStretchWorkspace?:boolean;}
 export interface NativeSoftwareCacheStats{
  bytes:number;entries:number;maxBytes:number;maxEntries:number;peakBytes:number;
  hits:number;misses:number;evictions:number;oversize:number;invalidations:number;
  sourceHits:number;sourceMisses:number;stretchHits:number;stretchMisses:number;
+ windowedRequests:number;preparedPixels:number;
 }
 type ImageIdentity={id:number;pixels:Pixels;flags?:NativeSoftwareAlphaFlags};
 type CacheEntry={id:number;source:NativeSurfaceBltSource;bytes:number};
@@ -56,7 +72,7 @@ class SoftwareCache{
   const maxBytes=o.maxBytes??64*1024*1024,maxEntries=o.maxEntries??2048;
   if(!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>512*1024*1024||
    !Number.isSafeInteger(maxEntries)||maxEntries<0||maxEntries>65536)throw Error('Invalid native software cache limits');
-  this.counts={bytes:0,entries:0,maxBytes,maxEntries,peakBytes:0,hits:0,misses:0,evictions:0,oversize:0,invalidations:0,sourceHits:0,sourceMisses:0,stretchHits:0,stretchMisses:0};
+  this.counts={bytes:0,entries:0,maxBytes,maxEntries,peakBytes:0,hits:0,misses:0,evictions:0,oversize:0,invalidations:0,sourceHits:0,sourceMisses:0,stretchHits:0,stretchMisses:0,windowedRequests:0,preparedPixels:0};
  }
  get stats(){return {...this.counts,entries:this.entries.size};}
  identity(im:Image,p:Pixels){
@@ -107,11 +123,13 @@ class SoftwareCache{
    this.counts.peakBytes=Math.max(this.counts.peakBytes,this.counts.bytes);
   }
  }
+ markWindow(){this.counts.windowedRequests++;}
  source<T>(id:ImageIdentity,r:Rect,fn:(s:NativeSurfaceBltSource)=>T){
   const p=id.pixels;
   if(![r.mX,r.mY,r.mWidth,r.mHeight].every(n=>Number.isSafeInteger(n)&&n>=0)||
    !r.mWidth||!r.mHeight||r.mX+r.mWidth>p.width||r.mY+r.mHeight>p.height)throw Error('Native software source rectangle outside image');
   return this.use(id,rectKey(r),'source',()=>{
+   this.counts.preparedPixels+=r.mWidth*r.mHeight;
    // Whole-atlas flags select native routing even if this particular
    // cel is wholly opaque. Do not classify only the clipped cell.
    const flags=id.flags??=nativeSoftwareAlphaFlags(p),data=new Uint8ClampedArray(r.mWidth*r.mHeight*4);
@@ -123,6 +141,20 @@ class SoftwareCache{
   },fn);
  }
 }
+/** Cache only a bounded source window if a substantially larger
+ * request is clipped. Grid expansion is storage-only and never changes
+ * sampling, destination clipping, or the whole-image alpha flags. */
+function cacheWindow(request:Rect,visible:Rect,enabled:boolean):Rect{
+ const area=request.mWidth*request.mHeight,v=visible.mWidth*visible.mHeight;
+ if(!enabled||area<65536||area<4*v)return request;
+ const step=128;
+ const x=Math.max(request.mX,Math.floor(visible.mX/step)*step),
+  y=Math.max(request.mY,Math.floor(visible.mY/step)*step),
+  x1=Math.min(request.mX+request.mWidth,Math.ceil((visible.mX+visible.mWidth)/step)*step),
+  y1=Math.min(request.mY+request.mHeight,Math.ceil((visible.mY+visible.mHeight)/step)*step);
+ if((x1-x)*(y1-y)>=area)return request;
+ return new Rect(x,y,x1-x,y1-y);
+}
 /** Reconciles the existing Web Graphics command contract with the
  * original software kernels. This profile fixes the target to opaque
  * locked RGB surface, sources to CPU MemoryImage equivalents.
@@ -133,19 +165,27 @@ export class NativeSoftwareSurface{
  readonly target:NativePackedSurface;
  readonly data:Uint8ClampedArray; // presentation RGBA, always opaque
  private readonly cache:SoftwareCache;
+ private readonly clipLargeSources:boolean;
+ private readonly workspace?:NativeSlowStretchWorkspace;
  private current:NativeSoftwareStats={commands:0,skipped:0,integerCoercions:0,routes:{}};
  private readonly full:Rect;
+ private readonly rgbaWords?:Uint32Array;
+ private readonly presentationTable?:Uint32Array;
  constructor(public readonly width:number,public readonly height:number,public readonly format:NativeSurfaceFormat='xrgb8888',cacheOptions:NativeSoftwareCacheOptions={}){
   if(!formats.includes(format)||![width,height].every(n=>Number.isSafeInteger(n)&&n>0&&n<=8192)||width*height>MAX)throw Error('Invalid native software surface');
   this.cache=new SoftwareCache(cacheOptions);
+  this.clipLargeSources=cacheOptions.clipLargeSources!==false;
+  if(cacheOptions.reuseStretchWorkspace!==false)this.workspace=new NativeSlowStretchWorkspace();
   this.target={width,height,pitch:width,format,data:format==='xrgb8888'?new Uint32Array(width*height):new Uint16Array(width*height)};
   this.data=new Uint8ClampedArray(width*height*4);
+  if(littleEndian){this.rgbaWords=new Uint32Array(this.data.buffer);if(format!=='xrgb8888')this.presentationTable=presentTable(format);}
   this.full=new Rect(0,0,width,height);this.clear();
  }
  get stats():NativeSoftwareStats{return {...this.current,routes:{...this.current.routes}};}
  clear(){this.target.data.fill(0);this.data.fill(0);for(let i=3;i<this.data.length;i+=4)this.data[i]=255;}
  get cacheStats():NativeSoftwareCacheStats{return this.cache.stats;}
- clearCaches(){this.cache.clear();}
+ get stretchWorkspaceBytes(){return this.workspace?.bytes??0;}
+ clearCaches(){this.cache.clear();this.workspace?.clear();}
  releaseImage(i:Image){this.cache.release(i);}
  /** Explicit BitsChanged-like replacement; the original decoded
   * input is copied, and every prepared/slow derivative is invalidated. */
@@ -172,8 +212,15 @@ export class NativeSoftwareSurface{
    if(c.rotation!==0)throw Error('Rotation in integer software image request');
    if(op==='integer'){
     if(d.mWidth!==s.mWidth||d.mHeight!==s.mHeight)throw Error('Integer software blit size mismatch');
-    this.cache.source(id,s,source=>nativeSurfaceBlt(source,this.target,d.mX,d.mY,
-     new Rect(0,0,s.mWidth,s.mHeight),c.color,c.mode,clip,c.mirror));
+    // Original Graphics::DrawImage clips before DDImage::Blt.
+    // Use exactly that source region, with a cache-only aligned window.
+    const r=nativeIntegerBltClip(s,d.mX,d.mY,clip,c.mirror);
+    if(r){
+     const win=cacheWindow(s,r.src,this.clipLargeSources);
+     if(win!==s)this.cache.markWindow();
+     this.cache.source(id,win,source=>nativeSurfaceBlt(source,this.target,r.dest.mX,r.dest.mY,
+      new Rect(r.src.mX-win.mX,r.src.mY-win.mY,r.src.mWidth,r.src.mHeight),c.color,c.mode,clip,c.mirror));
+    }
     this.hit(c.mirror?'mirror':'integer');return;
    }
    if(c.mirror||c.nearest){
@@ -185,7 +232,10 @@ export class NativeSoftwareSurface{
      const x0=Math.min(s.mX,plan.xs[0]),y0=Math.min(s.mY,plan.ys[0]),
       x1=Math.max(s.mX+s.mWidth,plan.xs[plan.xs.length-1]+1),y1=Math.max(s.mY+s.mHeight,plan.ys[plan.ys.length-1]+1);
      const r=new Rect(x0,y0,x1-x0,y1-y0);
-     this.cache.source(id,r,source=>source.stretchPrepared(this.target,plan,x0,y0,c.color,c.mode,c.mirror));
+     const visible=new Rect(plan.xs[0],plan.ys[0],plan.xs[plan.xs.length-1]-plan.xs[0]+1,plan.ys[plan.ys.length-1]-plan.ys[0]+1);
+     const win=cacheWindow(r,visible,this.clipLargeSources);
+     if(win!==r)this.cache.markWindow();
+     this.cache.source(id,win,source=>source.stretchPrepared(this.target,plan,win.mX,win.mY,c.color,c.mode,c.mirror));
     }
     this.hit(c.mirror?'mirror-stretch':'fast-stretch');return;
    }
@@ -196,7 +246,7 @@ export class NativeSoftwareSurface{
    // tint/mode. Original temporary stretch ignores both tint and mode.
    const key=rectKey(region.src)+':'+q.mWidth+','+q.mHeight;
    this.cache.use(id,key,'stretch',()=>{
-    const tmp=nativeSlowStretchTemporary(pixels,s,d,clip)!;
+    const tmp=nativeSlowStretchTemporary(pixels,s,d,clip,this.workspace)!;
     return new NativeSurfaceBltSource(tmp.pixels,undefined,'take');
    },source=>nativeSurfaceBlt(source,this.target,q.mX,q.mY,new Rect(0,0,q.mWidth,q.mHeight),c.color,c.mode,clip));
    this.hit('slow-stretch');return;
@@ -242,7 +292,14 @@ export class NativeSoftwareSurface{
  /** Presentation is only an RGB expansion; source alpha high byte on
   * XRGB words remains in the actual packed buffer. */
  present(){
-  const src=this.target.data,d=this.data;
+  const src=this.target.data,d=this.data,words=this.rgbaWords;
+  if(words){
+   const table=this.presentationTable;
+   if(table){for(let i=0;i<src.length;i++)words[i]=table[src[i]];}
+   else for(let i=0;i<src.length;i++){const q=src[i];words[i]=0xff000000|((q&255)<<16)|(q&0xff00)|((q>>>16)&255);}
+   return;
+  }
+  // Portable scalar fallback on big-endian hosts.
   for(let i=0;i<src.length;i++){
    const q=src[i],j=i*4;
    if(this.format==='xrgb8888'){d[j]=(q>>>16)&255;d[j+1]=(q>>>8)&255;d[j+2]=q&255;}
