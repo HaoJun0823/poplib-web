@@ -52,10 +52,18 @@ export function nativeSurfaceAlphaWords(p:Pixels,format:NativeSurfaceFormat):Uin
 export interface NativeSurfaceStretchPlan{dest:Rect;xs:number[];ys:number[];}
 export function nativeSurfaceStretchPlan(src:Pixels,dst:NativePackedSurface,s:Rect,d:Rect,
  clip:Rect=new Rect(0,0,dst.width,dst.height),color:Color=Color.White,mode:0|1=0,mirror=false):NativeSurfaceStretchPlan|null{
- srcValid(src);surfaceValid(dst);
- if(!contained(s,src.width,src.height)||!contained(clip,dst.width,dst.height))
-  throw Error('Native surface stretch rectangle outside image');
+ srcValid(src);
  if(src.data.buffer===dst.data.buffer)throw Error('Native surface self-blit unsupported');
+ return nativeSurfaceStretchGeometry(src.width,src.height,dst,s,d,clip,color,mode,mirror);
+}
+/** Coordinate-only planning for already validated native sources.
+ * No GetBits recovery is needed for native-alpha-backed sampling. */
+export function nativeSurfaceStretchGeometry(width:number,height:number,dst:NativePackedSurface,s:Rect,d:Rect,
+ clip:Rect=new Rect(0,0,dst.width,dst.height),color:Color=Color.White,mode:0|1=0,mirror=false):NativeSurfaceStretchPlan|null{
+ surfaceValid(dst);
+ if(![width,height].every(n=>Number.isSafeInteger(n)&&n>=0)||width*height>MAX||
+  !contained(s,width,height)||!contained(clip,dst.width,dst.height))
+  throw Error('Native surface stretch rectangle outside image');
  if(![color.mRed,color.mGreen,color.mBlue,color.mAlpha].every(v=>Number.isInteger(v)&&v>=0&&v<=255)||mode!==0&&mode!==1)
   throw Error('Invalid native surface color or mode');
  const region=nativeStretchClip(s,d,clip,mirror);if(!region)return null;
@@ -68,7 +76,7 @@ export function nativeSurfaceStretchPlan(src:Pixels,dst:NativePackedSurface,s:Re
  fixed(x0+ax*q.mWidth);fixed(y0+ay*q.mHeight);
  const xs=Array.from({length:q.mWidth},(_,i)=>(x0+i*ax)>>16);
  const ys=Array.from({length:q.mHeight},(_,i)=>(y0+i*ay)>>16);
- if(xs.some(x=>x<0||x>=src.width)||ys.some(y=>y<0||y>=src.height))
+ if(xs.some(x=>x<0||x>=width)||ys.some(y=>y<0||y>=height))
   throw Error('Native surface sample outside image');
  return {dest:q,xs,ys};
 }

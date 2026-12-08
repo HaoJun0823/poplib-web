@@ -4,7 +4,8 @@
 import {Color,Rect} from './math.js';
 import {Image} from './image.js';
 import type {DrawCommand,Renderer,SoftwareImageOperation} from './graphics.js';
-import type {Pixels} from './resources/pixels.js';
+import type {Pixels,ImageOptions} from './resources/pixels.js';
+import {NativeDDImageResource} from './resources/native-ddimage-resource.js';
 import {NativeSurfaceBltSource,nativeSurfaceBlt,nativeIntegerBltClip} from './resources/native-surface-blt.js';
 import {nativeSurfaceStretchPlan,type NativePackedSurface,type NativeSurfaceFormat} from './resources/native-surface-stretch.js';
 import {nativeSlowStretchTemporary,nativeStretchClip,NativeSlowStretchWorkspace} from './resources/native-software-stretch.js';
@@ -45,9 +46,9 @@ function operation(c:ImageCommand):SoftwareImageOperation{
  if(c.sampling==='linear')throw Error('Ambiguous legacy software image operation');
  return 'integer';
 }
-export type NativeSoftwareRoute='integer'|'mirror'|'fast-stretch'|'mirror-stretch'|'slow-stretch'|'float'|'rotate'|'fill'|'line'|'lineAA'|'matrix'|'triangles';
+export type NativeSoftwareRoute='integer'|'mirror'|'fast-stretch'|'mirror-stretch'|'slow-stretch'|'float'|'rotate'|'fill'|'line'|'lineAA'|'matrix'|'triangles'|'surface-copy'|'surface-stretch-copy';
 export interface NativeSoftwareStats{commands:number;skipped:number;integerCoercions:number;routes:Partial<Record<NativeSoftwareRoute,number>>;}
-export interface NativeSoftwareCacheOptions{maxBytes?:number;maxEntries?:number;clipLargeSources?:boolean;reuseStretchWorkspace?:boolean;}
+export interface NativeSoftwareCacheOptions{maxBytes?:number;maxEntries?:number;clipLargeSources?:boolean;reuseStretchWorkspace?:boolean;nativeResourceLifecycle?:boolean;}
 export interface NativeSoftwareCacheStats{
  bytes:number;entries:number;maxBytes:number;maxEntries:number;peakBytes:number;
  hits:number;misses:number;evictions:number;oversize:number;invalidations:number;
@@ -191,7 +192,9 @@ export class NativeSoftwareSurface{
   * input is copied, and every prepared/slow derivative is invalidated. */
  replaceImagePixels(i:Image,p:Pixels){
   validPixels(p);if(p.width!==i.mWidth||p.height!==i.mHeight)throw Error('Native software image dimensions changed');
-  this.releaseImage(i);i.source={width:p.width,height:p.height,data:p.data.slice()};
+  this.releaseImage(i);
+  if(i.source instanceof NativeDDImageResource)i.source.replacePixels(p);
+  else i.source={width:p.width,height:p.height,data:p.data.slice()};
  }
  private hit(route:NativeSoftwareRoute){this.current.routes[route]=(this.current.routes[route]??0)+1;}
  private skip(){this.current.skipped++;}
@@ -202,7 +205,40 @@ export class NativeSoftwareSurface{
  }
  private clip(r:Rect){return rect(r).Intersection(this.full);}
  private countFractional(values:number[]){if(values.some(v=>v!==T(v)))this.current.integerCoercions++;}
+ private drawResourceImage(c:ImageCommand,clip:Rect,r:NativeDDImageResource){
+  const op=operation(c),s=rect(c.src),d=rect(c.dest);
+  if(r.width!==c.image.mWidth||r.height!==c.image.mHeight||r.resourceFormat!==this.format)throw Error('DDImage resource shape/format mismatch');
+  if(s.mWidth<=0||s.mHeight<=0||d.mWidth<=0||d.mHeight<=0){this.skip();return;}
+  if(![s.mX,s.mY,s.mWidth,s.mHeight].every(n=>Number.isSafeInteger(n)&&n>=0)||s.mX+s.mWidth>r.width||s.mY+s.mHeight>r.height)
+   throw Error('Native software source rectangle outside image');
+  if(op==='integer'||op==='stretch'){
+   this.countFractional([c.src.mX,c.src.mY,c.src.mWidth,c.src.mHeight,c.dest.mX,c.dest.mY,c.dest.mWidth,c.dest.mHeight]);
+   if(c.rotation!==0)throw Error('Rotation in integer software image request');
+   if(op==='integer'){
+    if(d.mWidth!==s.mWidth||d.mHeight!==s.mHeight)throw Error('Integer software blit size mismatch');
+    const route=r.blitTo(this.target,d.mX,d.mY,s,c.color,c.mode,clip,c.mirror);
+    this.hit(route==='surface-copy'?'surface-copy':c.mirror?'mirror':'integer');return;
+   }
+   if(c.mirror||c.nearest){
+    const route=r.stretchTo(this.target,s,d,clip,c.color,c.mode,c.mirror);
+    this.hit(route==='surface-stretch-copy'?route:c.mirror?'mirror-stretch':'fast-stretch');return;
+   }
+   // The native slow temporary stage actually calls source GetBits.
+   // No cached scaled derivative may outlive a source state change.
+   const region=nativeStretchClip(s,d,clip);if(!region){this.skip();return;}
+   const tmp=nativeSlowStretchTemporary(r.getPixels(),s,d,clip,this.workspace)!;
+   nativeSurfaceBlt(new NativeSurfaceBltSource(tmp.pixels,undefined,'take'),this.target,tmp.dest.mX,tmp.dest.mY,
+    new Rect(0,0,tmp.pixels.width,tmp.pixels.height),c.color,c.mode,clip);
+   this.hit('slow-stretch');return;
+  }
+  if(op!=='float'&&op!=='rotate')throw Error('Unknown software image operation');
+  if(c.mirror||c.src.mWidth!==c.dest.mWidth||c.src.mHeight!==c.dest.mHeight)throw Error('Unsupported combined software transform');
+  if(op==='float'&&(c.rotation!==0||c.cx!==0||c.cy!==0))throw Error('Invalid float blit metadata');
+  r.commit();nativePackedRotate(r.getPixels(),this.target,c.dest.mX,c.dest.mY,s,-c.rotation*Math.PI/180,c.cx,c.cy,clip,c.color,c.mode);
+  this.hit(op);
+ }
  private drawImage(c:ImageCommand,clip:Rect){
+  if(c.image.source instanceof NativeDDImageResource){this.drawResourceImage(c,clip,c.image.source);return;}
   const op=operation(c),id=this.image(c.image),pixels=id.pixels,s=rect(c.src),d=rect(c.dest);
   if(s.mWidth<=0||s.mHeight<=0||d.mWidth<=0||d.mHeight<=0){this.skip();return;}
   if(![s.mX,s.mY,s.mWidth,s.mHeight].every(n=>Number.isSafeInteger(n)&&n>=0)||
@@ -282,11 +318,11 @@ export class NativeSoftwareSurface{
  /** Explicit transform entry points for future Graphics matrix/triangle
   * requests. Current game command union has no such request kind. */
  drawMatrix(image:Image,s:Rect,x:number,y:number,matrix:readonly number[],options:NativeSWOptions={}){
-  const r=nativeSWMatrix(this.image(image).pixels,this.target,s,x,y,matrix,options);
+  const r=nativeSWMatrix(image.source instanceof NativeDDImageResource?image.source.getPixels():this.image(image).pixels,this.target,s,x,y,matrix,options);
   this.hit('matrix');this.present();return r;
  }
  drawTriangles(image:Image,triangles:readonly (readonly NativeSWVertex[])[],x:number,y:number,options:NativeSWOptions={}){
-  const r=nativeSWTriangles(this.image(image).pixels,this.target,triangles,x,y,options);
+  const r=nativeSWTriangles(image.source instanceof NativeDDImageResource?image.source.getPixels():this.image(image).pixels,this.target,triangles,x,y,options);
   this.hit('triangles');this.present();return r;
  }
  /** Presentation is only an RGB expansion; source alpha high byte on
@@ -318,7 +354,11 @@ export class NativeSoftwareReferenceRenderer implements Renderer{
  private readonly ctx:CanvasRenderingContext2D;
  private readonly frame:ImageData;
  private disposed=false;
+ private readonly nativeResourceLifecycle:boolean;
+ private readonly resources=new Map<Image,NativeDDImageResource>();
+ private skippedPaletteResources=0;
  constructor(public readonly width:number,public readonly height:number,format:NativeSurfaceFormat='xrgb8888',cacheOptions:NativeSoftwareCacheOptions={}){
+  this.nativeResourceLifecycle=!!cacheOptions.nativeResourceLifecycle;
   this.surface=new NativeSoftwareSurface(width,height,format,cacheOptions);
   this.canvas=document.createElement('canvas');this.canvas.width=width;this.canvas.height=height;
   const ctx=this.canvas.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas2D unavailable');this.ctx=ctx;this.frame=new ImageData(this.surface.data,width,height);
@@ -332,10 +372,34 @@ export class NativeSoftwareReferenceRenderer implements Renderer{
   const ctx=canvas.getContext('2d');if(!ctx)throw Error('Canvas2D unavailable');
   const i=this.fromPixels(ctx.getImageData(0,0,canvas.width,canvas.height));i.mNumCols=cols;i.mNumRows=rows;return i;
  }
- releaseImage(i:Image){this.surface.releaseImage(i);i.source=undefined;}
+ /** Only explicit raw (nopal) resources with original lifecycle
+  * flags use the experimental stateful representation. Ordinary
+  * images, generated font atlases, and palette resources are unchanged. */
+ configureNativeResource(i:Image,options:ImageOptions){
+  if(!this.nativeResourceLifecycle||!options.nativeDDSurface&&!options.nativePurgeBits)return;
+  if(options.nativePalletize!==false){this.skippedPaletteResources++;return;}
+  if(this.disposed)throw Error('Renderer is destroyed');
+  if(this.resources.has(i))throw Error('DDImage resource already configured');
+  const p=i.source as Pixels;validPixels(p);
+  const r=new NativeDDImageResource(p,this.surface.format);
+  try{r.loadResource(!!options.nativeDDSurface,!!options.nativePurgeBits);}
+  catch(e){r.dispose();throw e;}
+  this.surface.releaseImage(i);i.source=r;this.resources.set(i,r);
+ }
+ get nativeResourceStats(){
+  let rawAndNativeBytes=0,surfaceBytes=0;
+  for(const r of this.resources.values()){rawAndNativeBytes+=r.cacheBytes;surfaceBytes+=r.state.surfaceBytes;}
+  return {configured:this.resources.size,skippedPaletteResources:this.skippedPaletteResources,rawAndNativeBytes,surfaceBytes};
+ }
+ releaseImage(i:Image){
+  this.surface.releaseImage(i);
+  const r=this.resources.get(i);if(r){r.dispose();this.resources.delete(i);}
+  else if(i.source instanceof NativeDDImageResource)i.source.dispose();
+  i.source=undefined;
+ }
  render(commands:readonly DrawCommand[]){
   if(this.disposed)throw Error('Renderer is destroyed');
   this.surface.render(commands);this.ctx.putImageData(this.frame,0,0);
  }
- destroy(){if(this.disposed)return;this.disposed=true;this.surface.clearCaches();this.canvas.remove();this.canvas.width=0;this.canvas.height=0;}
+ destroy(){if(this.disposed)return;for(const i of this.resources.keys())this.releaseImage(i);this.disposed=true;this.surface.clearCaches();this.canvas.remove();this.canvas.width=0;this.canvas.height=0;}
 }

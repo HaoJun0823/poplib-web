@@ -32,16 +32,16 @@ export function nativeSurfaceRLAdditive(words:Uint32Array,width:number,height:nu
  * Reject a format change until explicit DeleteNativeData, instead of
  * silently reinterpreting a stale native-format cache. */
 export class NativeSurfaceBltSource{
- private pixels?:Pixels;
- private w:number;private h:number;
- private flags:NativeSoftwareAlphaFlags;
- private forced:NativeSoftwareAlphaFlags|undefined;
- private dirty=false;
- private purgeRequested=false;
- private native?:Uint32Array;
- private format?:NativeSurfaceFormat;
- private alphaRuns?:Uint8Array;
- private additiveRuns?:Uint8Array;
+ protected pixels?:Pixels;
+ protected w:number;protected h:number;
+ protected flags:NativeSoftwareAlphaFlags;
+ protected forced:NativeSoftwareAlphaFlags|undefined;
+ protected dirty=false;
+ protected purgeRequested=false;
+ protected native?:Uint32Array;
+ protected format?:NativeSurfaceFormat;
+ protected alphaRuns?:Uint8Array;
+ protected additiveRuns?:Uint8Array;
  constructor(p:Pixels,forced?:NativeSoftwareAlphaFlags,ownership:'copy'|'take'='copy'){
   validatePixels(p);this.w=p.width;this.h=p.height;
   this.pixels=ownership==='take'?p:{width:p.width,height:p.height,data:p.data.slice()};
@@ -73,7 +73,7 @@ export class NativeSurfaceBltSource{
   if(this.pixels){this.ensureNative(f);this.pixels=undefined;}
  }
  reinit(f:NativeSurfaceFormat){if(this.purgeRequested)this.purgeBits(f);}
- private ensureBits():Pixels{
+ protected ensureBits():Pixels{
   if(!this.pixels){
    const data=new Uint8ClampedArray(this.w*this.h*4);
    if(this.native){
@@ -99,7 +99,7 @@ export class NativeSurfaceBltSource{
  deleteSoftwareBuffers(){this.deleteNativeData();this.alphaRuns=undefined;}
  rawWord(i:number){this.checkIndex(i);const d=this.ensureBits().data,k=i*4;return u((d[k+3]<<24)|(d[k]<<16)|(d[k+1]<<8)|d[k+2]);}
  private checkIndex(i:number){if(!Number.isSafeInteger(i)||i<0||i>=this.width*this.height)throw Error('Native blit source index outside image');}
- private ensureNative(f:NativeSurfaceFormat){
+ protected ensureNative(f:NativeSurfaceFormat){
   checkFormat(f);
   if(this.native&&this.format!==f)throw Error('Native format changed: deleteNativeData required');
   if(!this.native){this.commit();this.native=nativeSurfaceAlphaWords(this.ensureBits(),f);this.format=f;}

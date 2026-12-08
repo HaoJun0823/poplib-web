@@ -11,6 +11,7 @@ export interface AssetSource{
 export interface ImageOptions {
   autoAlpha?:boolean;alphaImage?:string;alphaGrid?:string;alphaColor?:number;
   rows?:number;cols?:number;variant?:string;nearest?:boolean;nativeTextureFlags?:number;nativePalletize?:boolean;
+  nativeDDSurface?:boolean;nativePurgeBits?:boolean;
 }
 export type NativeFontAtlasFactory=(pixels:Pixels,palletize?:boolean)=>Image;
 export type ImageFactory=(pixels:Pixels,path:string,nearest:boolean,nativeTextureFlags?:number,nativePalletize?:boolean)=>Image;
@@ -64,7 +65,8 @@ export function composeBackgroundMask(background:Pixels,mask:Pixels,x:number,y:n
 export class ImageLoader{
   constructor(public readonly source:AssetSource,private readonly factory:ImageFactory,
     private readonly release?:(image:Image)=>void,private readonly nativeResourceAlpha=false,
-    readonly nativeFontAtlasFactory?:NativeFontAtlasFactory){}
+    readonly nativeFontAtlasFactory?:NativeFontAtlasFactory,
+    private readonly configureResource?:(image:Image,options:ImageOptions)=>void){}
   async find(path:string):Promise<Pixels|null>{
     path=assetPath(path);
     // The old engine probes TGA/JPG/PNG/GIF/J2K/JP2. The browser source
@@ -113,7 +115,10 @@ export class ImageLoader{
     path=assetPath(path);
     const pixels=await this.resolvePixels(path,options);
     const image=this.factory(pixels,path,options.nearest??false,options.nativeTextureFlags,options.nativePalletize);
-    image.mFilePath=path;image.mNumCols=options.cols??1;image.mNumRows=options.rows??1;return {image,pixels};
+    image.mFilePath=path;image.mNumCols=options.cols??1;image.mNumRows=options.rows??1;
+    try{this.configureResource?.(image,options);}
+    catch(e){this.release?.(image);throw e;}
+    return {image,pixels};
   }
   /** Derive a renderer-owned overlay from two local resource definitions. */
   async loadBackgroundMask(backgroundPath:string,backgroundOptions:ImageOptions,maskPath:string,maskOptions:ImageOptions,x:number,y:number):Promise<Image>{
