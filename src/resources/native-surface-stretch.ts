@@ -37,11 +37,11 @@ const mul=(a:number,b:number)=>Math.imul(a,b)>>>0;
 export function nativeSurfaceAlphaWords(p:Pixels,format:NativeSurfaceFormat):Uint32Array{
  srcValid(p);
  if(!Object.prototype.hasOwnProperty.call(formats,format))throw Error('Unknown native surface format');
- const {bits,shifts}=formats[format],out=new Uint32Array(p.width*p.height);
+ const {bits,shifts}=formats[format],out=new Uint32Array(p.width*p.height),d=p.data;
  for(let i=0;i<out.length;i++){
-  const k=i*4,a=p.data[k+3];let w=a<<24;
-  for(let c=0;c<3;c++)w|=((p.data[k+c]*(a+1))>>>(16-bits[c]))<<shifts[c];
-  out[i]=w;
+  const k=i*4,a=d[k+3],f=a+1;
+  out[i]=(a<<24)|(((d[k]*f)>>>(16-bits[0]))<<shifts[0])|
+   (((d[k+1]*f)>>>(16-bits[1]))<<shifts[1])|(((d[k+2]*f)>>>(16-bits[2]))<<shifts[2]);
  }
  return out;
 }
@@ -49,15 +49,16 @@ export function nativeSurfaceAlphaWords(p:Pixels,format:NativeSurfaceFormat):Uin
  * this sampler even when fastStretch is false. Caller chooses the
  * branch explicitly; hardware blit and D3D routes are not emulated.
  * Non-mirrored slow DDImage is not part of this API. */
-export function nativeSurfaceStretch(src:Pixels,dst:NativePackedSurface,s:Rect,d:Rect,
- clip:Rect=new Rect(0,0,dst.width,dst.height),color:Color=Color.White,mode:0|1=0,mirror=false):void{
+export interface NativeSurfaceStretchPlan{dest:Rect;xs:number[];ys:number[];}
+export function nativeSurfaceStretchPlan(src:Pixels,dst:NativePackedSurface,s:Rect,d:Rect,
+ clip:Rect=new Rect(0,0,dst.width,dst.height),color:Color=Color.White,mode:0|1=0,mirror=false):NativeSurfaceStretchPlan|null{
  srcValid(src);surfaceValid(dst);
  if(!contained(s,src.width,src.height)||!contained(clip,dst.width,dst.height))
   throw Error('Native surface stretch rectangle outside image');
  if(src.data.buffer===dst.data.buffer)throw Error('Native surface self-blit unsupported');
  if(![color.mRed,color.mGreen,color.mBlue,color.mAlpha].every(v=>Number.isInteger(v)&&v>=0&&v<=255)||mode!==0&&mode!==1)
   throw Error('Invalid native surface color or mode');
- const region=nativeStretchClip(s,d,clip,mirror);if(!region)return;
+ const region=nativeStretchClip(s,d,clip,mirror);if(!region)return null;
  const {src:r,dest:q}=region;
  // Native converts to signed int 16.16, then increments. Reject
  // out-of-range arithmetic and samples rather than wrap pointers.
@@ -69,12 +70,26 @@ export function nativeSurfaceStretch(src:Pixels,dst:NativePackedSurface,s:Rect,d
  const ys=Array.from({length:q.mHeight},(_,i)=>(y0+i*ay)>>16);
  if(xs.some(x=>x<0||x>=src.width)||ys.some(y=>y<0||y>=src.height))
   throw Error('Native surface sample outside image');
- const native=nativeSurfaceAlphaWords(src,dst.format),{masks,shifts,bits}=formats[dst.format];
+ return {dest:q,xs,ys};
+}
+/** A prepared source-word rectangle. The plan retains the original
+ * global fixed-point coordinates, not a re-rounded cropped geometry. */
+export function nativeSurfaceStretchPrepared(dst:NativePackedSurface,plan:NativeSurfaceStretchPlan,native:Uint32Array,
+ width:number,height:number,originX:number,originY:number,color:Color,mode:0|1,mirror:boolean):void{
+ surfaceValid(dst);
+ const {dest:q,xs,ys}=plan;
+ if(!contained(q,dst.width,dst.height)||xs.length!==q.mWidth||ys.length!==q.mHeight||
+  ![width,height,originX,originY].every(v=>Number.isSafeInteger(v)&&v>=0)||
+  !(native instanceof Uint32Array)||native.length!==width*height||native.buffer===dst.data.buffer||
+  ![color.mRed,color.mGreen,color.mBlue,color.mAlpha].every(v=>Number.isInteger(v)&&v>=0&&v<=255)||mode!==0&&mode!==1||
+  xs.some(x=>!Number.isSafeInteger(x)||x<originX||x>=originX+width)||ys.some(y=>!Number.isSafeInteger(y)||y<originY||y>=originY+height))
+  throw Error('Prepared stretch source outside cache');
+ const {masks,shifts,bits}=formats[dst.format];
  const white=color.mRed===255&&color.mGreen===255&&color.mBlue===255&&color.mAlpha===255;
  const tint=[color.mRed,color.mGreen,color.mBlue].map(c=>Math.trunc(c*color.mAlpha/255));
  for(let y=0;y<ys.length;y++)for(let x=0;x<xs.length;x++){
   const at=(q.mY+y)*dst.pitch+q.mX+(mirror?q.mWidth-1-x:x);
-  const a=native[ys[y]*src.width+xs[x]],b=dst.data[at];let result=0;
+  const a=native[(ys[y]-originY)*width+xs[x]-originX],b=dst.data[at];let result=0;
   if(mode===0){
    const alpha=white?a>>>24:Math.trunc((a>>>24)*color.mAlpha/255);
    if(!alpha)continue;
@@ -99,4 +114,12 @@ export function nativeSurfaceStretch(src:Pixels,dst:NativePackedSurface,s:Rect,d
   // the source alpha high byte on the 32-bit white normal path.
   dst.data[at]=result>>>0;
  }
+}
+
+/** Original standalone API: still converts the whole source, while
+ * the unified software renderer reuses prepared rectangular views. */
+export function nativeSurfaceStretch(src:Pixels,dst:NativePackedSurface,s:Rect,d:Rect,
+ clip:Rect=new Rect(0,0,dst.width,dst.height),color:Color=Color.White,mode:0|1=0,mirror=false):void{
+ const plan=nativeSurfaceStretchPlan(src,dst,s,d,clip,color,mode,mirror);
+ if(plan)nativeSurfaceStretchPrepared(dst,plan,nativeSurfaceAlphaWords(src,dst.format),src.width,src.height,0,0,color,mode,mirror);
 }

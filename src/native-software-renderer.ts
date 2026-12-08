@@ -6,8 +6,9 @@ import {Image} from './image.js';
 import type {DrawCommand,Renderer,SoftwareImageOperation} from './graphics.js';
 import type {Pixels} from './resources/pixels.js';
 import {NativeSurfaceBltSource,nativeSurfaceBlt} from './resources/native-surface-blt.js';
-import {nativeSurfaceStretch,type NativePackedSurface,type NativeSurfaceFormat} from './resources/native-surface-stretch.js';
-import {nativeSlowStretchTemporary} from './resources/native-software-stretch.js';
+import {nativeSurfaceStretchPlan,type NativePackedSurface,type NativeSurfaceFormat} from './resources/native-surface-stretch.js';
+import {nativeSlowStretchTemporary,nativeStretchClip} from './resources/native-software-stretch.js';
+import {nativeSoftwareAlphaFlags,type NativeSoftwareAlphaFlags} from './resources/native-software-blt.js';
 import {nativePackedPrimitive} from './resources/native-software-primitives.js';
 import {nativePackedRotate} from './resources/native-software-rotation.js';
 import {nativeSWMatrix,nativeSWTriangles,type NativeSWOptions} from './resources/native-swtri.js';
@@ -31,6 +32,97 @@ function operation(c:ImageCommand):SoftwareImageOperation{
 }
 export type NativeSoftwareRoute='integer'|'mirror'|'fast-stretch'|'mirror-stretch'|'slow-stretch'|'float'|'rotate'|'fill'|'line'|'lineAA'|'matrix'|'triangles';
 export interface NativeSoftwareStats{commands:number;skipped:number;integerCoercions:number;routes:Partial<Record<NativeSoftwareRoute,number>>;}
+export interface NativeSoftwareCacheOptions{maxBytes?:number;maxEntries?:number;}
+export interface NativeSoftwareCacheStats{
+ bytes:number;entries:number;maxBytes:number;maxEntries:number;peakBytes:number;
+ hits:number;misses:number;evictions:number;oversize:number;invalidations:number;
+ sourceHits:number;sourceMisses:number;stretchHits:number;stretchMisses:number;
+}
+type ImageIdentity={id:number;pixels:Pixels;flags?:NativeSoftwareAlphaFlags};
+type CacheEntry={id:number;source:NativeSurfaceBltSource;bytes:number};
+const rectKey=(r:Rect)=>[r.mX,r.mY,r.mWidth,r.mHeight].join(',');
+/** Derived-cache eviction is lossless. The authoritative decoded
+ * Image.source is untouched. Entries retain only cropped CPU pixels
+ * and their native/run buffers, not entire images or GPU resources.
+ * Weak identity + bounded LRU gives deterministic byte accounting for
+ * retained typed arrays; object overhead/working allocations excluded. */
+class SoftwareCache{
+ private ids=new WeakMap<Image,ImageIdentity>();
+ private nextId=0;
+ private entries=new Map<string,CacheEntry>();
+ private groups=new Map<number,Set<string>>();
+ private counts:NativeSoftwareCacheStats;
+ constructor(o:NativeSoftwareCacheOptions){
+  const maxBytes=o.maxBytes??64*1024*1024,maxEntries=o.maxEntries??2048;
+  if(!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>512*1024*1024||
+   !Number.isSafeInteger(maxEntries)||maxEntries<0||maxEntries>65536)throw Error('Invalid native software cache limits');
+  this.counts={bytes:0,entries:0,maxBytes,maxEntries,peakBytes:0,hits:0,misses:0,evictions:0,oversize:0,invalidations:0,sourceHits:0,sourceMisses:0,stretchHits:0,stretchMisses:0};
+ }
+ get stats(){return {...this.counts,entries:this.entries.size};}
+ identity(im:Image,p:Pixels){
+  let id=this.ids.get(im);
+  if(id&&id.pixels!==p){this.release(im);id=undefined;}
+  if(!id){id={id:++this.nextId,pixels:p};this.ids.set(im,id);}
+  return id;
+ }
+ private remove(k:string,evict=false){
+  const e=this.entries.get(k);if(!e)return;
+  this.counts.bytes-=e.bytes;this.entries.delete(k);
+  const group=this.groups.get(e.id)!;group.delete(k);if(!group.size)this.groups.delete(e.id);
+  if(evict)this.counts.evictions++;
+ }
+ release(im:Image){
+  const id=this.ids.get(im);if(!id)return;
+  const group=this.groups.get(id.id);
+  if(group)for(const k of group)this.remove(k);
+  this.ids.delete(im);this.counts.invalidations++;
+ }
+ clear(){
+  this.entries.clear();this.groups.clear();this.ids=new WeakMap();
+  this.counts.bytes=0;
+ }
+ /** Account for lazy native/run creation after the actual operation.
+  * No retained cache may exceed the configured budget. A single
+  * operation may temporarily allocate a larger working buffer. */
+ use<T>(id:ImageIdentity,key:string,kind:'source'|'stretch',create:()=>NativeSurfaceBltSource,fn:(s:NativeSurfaceBltSource)=>T):T{
+  key=id.id+':'+kind+':'+key;
+  let entry=this.entries.get(key);
+  if(entry){
+   this.counts.hits++;this.counts[kind==='source'?'sourceHits':'stretchHits']++;
+   this.entries.delete(key);this.entries.set(key,entry);
+  }else{
+   this.counts.misses++;this.counts[kind==='source'?'sourceMisses':'stretchMisses']++;
+   const source=create();entry={id:id.id,source,bytes:0};
+   this.entries.set(key,entry);
+   let group=this.groups.get(id.id);if(!group){group=new Set();this.groups.set(id.id,group);}group.add(key);
+  }
+  try{return fn(entry.source);}
+  finally{
+   const bytes=entry.source.cacheBytes;
+   this.counts.bytes+=bytes-entry.bytes;entry.bytes=bytes;
+   if(bytes>this.counts.maxBytes||!this.counts.maxEntries){this.counts.oversize++;this.remove(key,true);}
+   while(this.counts.bytes>this.counts.maxBytes||this.entries.size>this.counts.maxEntries){
+    this.remove(this.entries.keys().next().value!,true);
+   }
+   this.counts.peakBytes=Math.max(this.counts.peakBytes,this.counts.bytes);
+  }
+ }
+ source<T>(id:ImageIdentity,r:Rect,fn:(s:NativeSurfaceBltSource)=>T){
+  const p=id.pixels;
+  if(![r.mX,r.mY,r.mWidth,r.mHeight].every(n=>Number.isSafeInteger(n)&&n>=0)||
+   !r.mWidth||!r.mHeight||r.mX+r.mWidth>p.width||r.mY+r.mHeight>p.height)throw Error('Native software source rectangle outside image');
+  return this.use(id,rectKey(r),'source',()=>{
+   // Whole-atlas flags select native routing even if this particular
+   // cel is wholly opaque. Do not classify only the clipped cell.
+   const flags=id.flags??=nativeSoftwareAlphaFlags(p),data=new Uint8ClampedArray(r.mWidth*r.mHeight*4);
+   for(let y=0;y<r.mHeight;y++){
+    const at=((r.mY+y)*p.width+r.mX)*4;
+    data.set(p.data.subarray(at,at+r.mWidth*4),y*r.mWidth*4);
+   }
+   return new NativeSurfaceBltSource({width:r.mWidth,height:r.mHeight,data},flags,'take');
+  },fn);
+ }
+}
 /** Reconciles the existing Web Graphics command contract with the
  * original software kernels. This profile fixes the target to opaque
  * locked RGB surface, sources to CPU MemoryImage equivalents.
@@ -40,50 +132,73 @@ export interface NativeSoftwareStats{commands:number;skipped:number;integerCoerc
 export class NativeSoftwareSurface{
  readonly target:NativePackedSurface;
  readonly data:Uint8ClampedArray; // presentation RGBA, always opaque
- private cache=new WeakMap<Image,{pixels:Pixels;source:NativeSurfaceBltSource}>();
+ private readonly cache:SoftwareCache;
  private current:NativeSoftwareStats={commands:0,skipped:0,integerCoercions:0,routes:{}};
  private readonly full:Rect;
- constructor(public readonly width:number,public readonly height:number,public readonly format:NativeSurfaceFormat='xrgb8888'){
+ constructor(public readonly width:number,public readonly height:number,public readonly format:NativeSurfaceFormat='xrgb8888',cacheOptions:NativeSoftwareCacheOptions={}){
   if(!formats.includes(format)||![width,height].every(n=>Number.isSafeInteger(n)&&n>0&&n<=8192)||width*height>MAX)throw Error('Invalid native software surface');
+  this.cache=new SoftwareCache(cacheOptions);
   this.target={width,height,pitch:width,format,data:format==='xrgb8888'?new Uint32Array(width*height):new Uint16Array(width*height)};
   this.data=new Uint8ClampedArray(width*height*4);
   this.full=new Rect(0,0,width,height);this.clear();
  }
  get stats():NativeSoftwareStats{return {...this.current,routes:{...this.current.routes}};}
  clear(){this.target.data.fill(0);this.data.fill(0);for(let i=3;i<this.data.length;i+=4)this.data[i]=255;}
- releaseImage(i:Image){this.cache.delete(i);}
+ get cacheStats():NativeSoftwareCacheStats{return this.cache.stats;}
+ clearCaches(){this.cache.clear();}
+ releaseImage(i:Image){this.cache.release(i);}
+ /** Explicit BitsChanged-like replacement; the original decoded
+  * input is copied, and every prepared/slow derivative is invalidated. */
+ replaceImagePixels(i:Image,p:Pixels){
+  validPixels(p);if(p.width!==i.mWidth||p.height!==i.mHeight)throw Error('Native software image dimensions changed');
+  this.releaseImage(i);i.source={width:p.width,height:p.height,data:p.data.slice()};
+ }
  private hit(route:NativeSoftwareRoute){this.current.routes[route]=(this.current.routes[route]??0)+1;}
  private skip(){this.current.skipped++;}
  private image(i:Image){
   const p=i.source as Pixels;validPixels(p);
   if(p.width!==i.mWidth||p.height!==i.mHeight)throw Error('Native software image dimensions changed');
-  let cache=this.cache.get(i);
-  // Immutable source identity contract; caller replaces Image.source
-  // on mutation. Browser factories copy input; no public GPU ownership.
-  if(!cache||cache.pixels!==p){cache={pixels:p,source:new NativeSurfaceBltSource(p)};this.cache.set(i,cache);}
-  return cache;
+  return this.cache.identity(i,p);
  }
  private clip(r:Rect){return rect(r).Intersection(this.full);}
  private countFractional(values:number[]){if(values.some(v=>v!==T(v)))this.current.integerCoercions++;}
  private drawImage(c:ImageCommand,clip:Rect){
-  const op=operation(c),{pixels,source}=this.image(c.image),s=rect(c.src),d=rect(c.dest);
+  const op=operation(c),id=this.image(c.image),pixels=id.pixels,s=rect(c.src),d=rect(c.dest);
   if(s.mWidth<=0||s.mHeight<=0||d.mWidth<=0||d.mHeight<=0){this.skip();return;}
+  if(![s.mX,s.mY,s.mWidth,s.mHeight].every(n=>Number.isSafeInteger(n)&&n>=0)||
+   s.mX+s.mWidth>pixels.width||s.mY+s.mHeight>pixels.height)throw Error('Native software source rectangle outside image');
   if(op==='integer'||op==='stretch'){
    this.countFractional([c.src.mX,c.src.mY,c.src.mWidth,c.src.mHeight,c.dest.mX,c.dest.mY,c.dest.mWidth,c.dest.mHeight]);
    if(c.rotation!==0)throw Error('Rotation in integer software image request');
    if(op==='integer'){
     if(d.mWidth!==s.mWidth||d.mHeight!==s.mHeight)throw Error('Integer software blit size mismatch');
-    nativeSurfaceBlt(source,this.target,d.mX,d.mY,s,c.color,c.mode,clip,c.mirror);
+    this.cache.source(id,s,source=>nativeSurfaceBlt(source,this.target,d.mX,d.mY,
+     new Rect(0,0,s.mWidth,s.mHeight),c.color,c.mode,clip,c.mirror));
     this.hit(c.mirror?'mirror':'integer');return;
    }
    if(c.mirror||c.nearest){
-    nativeSurfaceStretch(pixels,this.target,s,d,clip,c.color,c.mode,c.mirror);
+    const plan=nativeSurfaceStretchPlan(pixels,this.target,s,d,clip,c.color,c.mode,c.mirror);
+    if(plan){
+     // Fixed-point samples retain their full-atlas coordinates. Use
+     // the requested cel when possible; extend only if the original
+     // validated sampler reaches beyond its requested rectangle.
+     const x0=Math.min(s.mX,plan.xs[0]),y0=Math.min(s.mY,plan.ys[0]),
+      x1=Math.max(s.mX+s.mWidth,plan.xs[plan.xs.length-1]+1),y1=Math.max(s.mY+s.mHeight,plan.ys[plan.ys.length-1]+1);
+     const r=new Rect(x0,y0,x1-x0,y1-y0);
+     this.cache.source(id,r,source=>source.stretchPrepared(this.target,plan,x0,y0,c.color,c.mode,c.mirror));
+    }
     this.hit(c.mirror?'mirror-stretch':'fast-stretch');return;
    }
-   const tmp=nativeSlowStretchTemporary(pixels,s,d,clip);
-   if(!tmp){this.skip();return;}
-   nativeSurfaceBlt(new NativeSurfaceBltSource(tmp.pixels),this.target,tmp.dest.mX,tmp.dest.mY,
-    new Rect(0,0,tmp.pixels.width,tmp.pixels.height),c.color,c.mode,clip);
+   const region=nativeStretchClip(s,d,clip);
+   if(!region){this.skip();return;}
+   const q=region.dest;
+   // Exact FRect + output dimensions, not absolute destination or
+   // tint/mode. Original temporary stretch ignores both tint and mode.
+   const key=rectKey(region.src)+':'+q.mWidth+','+q.mHeight;
+   this.cache.use(id,key,'stretch',()=>{
+    const tmp=nativeSlowStretchTemporary(pixels,s,d,clip)!;
+    return new NativeSurfaceBltSource(tmp.pixels,undefined,'take');
+   },source=>nativeSurfaceBlt(source,this.target,q.mX,q.mY,new Rect(0,0,q.mWidth,q.mHeight),c.color,c.mode,clip));
    this.hit('slow-stretch');return;
   }
   if(op!=='float'&&op!=='rotate')throw Error('Unknown software image operation');
@@ -97,7 +212,7 @@ export class NativeSoftwareSurface{
  /** Execute a frame of the existing Graphics union. No fallback to
   * accelerated pixel kernels when an unsupported command is found. */
  render(commands:readonly DrawCommand[]){
-  this.clear();this.current={commands:commands.length,skipped:0,integerCoercions:0,routes:{}};
+  this.target.data.fill(0);this.current={commands:commands.length,skipped:0,integerCoercions:0,routes:{}};
   for(const c of commands){
    const clip=this.clip(c.clip);
    if(clip.mWidth<=0||clip.mHeight<=0){this.skip();continue;}
@@ -144,11 +259,12 @@ export class NativeSoftwareReferenceRenderer implements Renderer{
  readonly canvas:HTMLCanvasElement;
  readonly surface:NativeSoftwareSurface;
  private readonly ctx:CanvasRenderingContext2D;
+ private readonly frame:ImageData;
  private disposed=false;
- constructor(public readonly width:number,public readonly height:number,format:NativeSurfaceFormat='xrgb8888'){
-  this.surface=new NativeSoftwareSurface(width,height,format);
+ constructor(public readonly width:number,public readonly height:number,format:NativeSurfaceFormat='xrgb8888',cacheOptions:NativeSoftwareCacheOptions={}){
+  this.surface=new NativeSoftwareSurface(width,height,format,cacheOptions);
   this.canvas=document.createElement('canvas');this.canvas.width=width;this.canvas.height=height;
-  const ctx=this.canvas.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas2D unavailable');this.ctx=ctx;
+  const ctx=this.canvas.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas2D unavailable');this.ctx=ctx;this.frame=new ImageData(this.surface.data,width,height);
  }
  fromPixels(p:Pixels,_flags=0,_palletize=false):Image{
   if(this.disposed)throw Error('Renderer is destroyed');
@@ -162,7 +278,7 @@ export class NativeSoftwareReferenceRenderer implements Renderer{
  releaseImage(i:Image){this.surface.releaseImage(i);i.source=undefined;}
  render(commands:readonly DrawCommand[]){
   if(this.disposed)throw Error('Renderer is destroyed');
-  this.surface.render(commands);this.ctx.putImageData(new ImageData(this.surface.data.slice(),this.width,this.height),0,0);
+  this.surface.render(commands);this.ctx.putImageData(this.frame,0,0);
  }
- destroy(){if(this.disposed)return;this.disposed=true;this.canvas.remove();this.canvas.width=0;this.canvas.height=0;}
+ destroy(){if(this.disposed)return;this.disposed=true;this.surface.clearCaches();this.canvas.remove();this.canvas.width=0;this.canvas.height=0;}
 }

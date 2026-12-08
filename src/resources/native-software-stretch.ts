@@ -73,10 +73,17 @@ function slow(src:Pixels,dest:Pixels,s:Rect,d:Rect):void{
    const u=(x-1)*factor+s.mX,i=Math.trunc(u),f1=weight(Math.trunc(257*(1-(u-i))),257),f2=257-f1;
    for(let y=0;y<ih;y++){
     const at=((sy+y)*src.width+i)*4,k=y*pitch+x*4;
-    // A zero-weight neighbor is never needed; the original reads it
-    // anyway, including the unallocated indexed-image tail.
-    if(f1&&(at<0||at+3>=src.data.length)||f2&&(at+4<0||at+7>=src.data.length))throw Error('Native software stretch source sample outside image');
-    for(let c=0;c<4;c++)horz[k+c]=(f1?f1*src.data[at+c]:0)+(f2?f2*src.data[at+c+4]:0);
+    // Raw MemoryImage::GetBits allocates one extra MEMORYCHECK_ID
+    // word. A double-precision endpoint can leave a nonzero weight
+    // on that exact word (e.g. 80 -> 154). Do not clamp it to the
+    // last image pixel; beyond the allocated sentinel remains invalid.
+    const end=src.data.length;
+    if(f1&&(at<0||at>end)||f2&&(at+4<0||at+4>end))throw Error('Native software stretch source sample outside image');
+    if(at===end||at+4===end){
+     const sentinel=[238,250,222,75]; // RGBA of 0x4beefade
+     for(let c=0;c<4;c++)horz[k+c]=(f1?f1*(at===end?sentinel[c]:src.data[at+c]):0)+
+      (f2?f2*(at+4===end?sentinel[c]:src.data[at+c+4]):0);
+    }else for(let c=0;c<4;c++)horz[k+c]=(f1?f1*src.data[at+c]:0)+(f2?f2*src.data[at+c+4]:0);
    }
   }
  }

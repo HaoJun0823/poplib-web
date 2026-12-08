@@ -4,7 +4,7 @@
 import {Color,Rect} from '../math.js';
 import type {Pixels} from './pixels.js';
 import {nativeSoftwareAlphaFlags,nativeSoftwareRLAlpha,type NativeSoftwareAlphaFlags} from './native-software-blt.js';
-import {nativeSurfaceAlphaWords,type NativePackedSurface,type NativeSurfaceFormat} from './native-surface-stretch.js';
+import {nativeSurfaceAlphaWords,nativeSurfaceStretchPrepared,type NativeSurfaceStretchPlan,type NativePackedSurface,type NativeSurfaceFormat} from './native-surface-stretch.js';
 const F={
  rgb565:{bits:[5,6,5],shifts:[11,5,0],masks:[0xf800,0x7e0,31],packed:0x7e0f81f},
  rgb555:{bits:[5,5,5],shifts:[10,5,0],masks:[0x7c00,0x3e0,31],packed:0x3e07c1f},
@@ -32,59 +32,154 @@ export function nativeSurfaceRLAdditive(words:Uint32Array,width:number,height:nu
  * Reject a format change until explicit DeleteNativeData, instead of
  * silently reinterpreting a stale native-format cache. */
 export class NativeSurfaceBltSource{
- private pixels:Pixels;
+ private pixels?:Pixels;
+ private w:number;private h:number;
  private flags:NativeSoftwareAlphaFlags;
  private forced:NativeSoftwareAlphaFlags|undefined;
  private dirty=false;
+ private purgeRequested=false;
  private native?:Uint32Array;
  private format?:NativeSurfaceFormat;
  private alphaRuns?:Uint8Array;
  private additiveRuns?:Uint8Array;
- constructor(p:Pixels,forced?:NativeSoftwareAlphaFlags){
-  validatePixels(p);this.pixels={width:p.width,height:p.height,data:p.data.slice()};
-  this.flags=nativeSoftwareAlphaFlags(this.pixels);this.forced=forced?{...forced}:undefined;
+ constructor(p:Pixels,forced?:NativeSoftwareAlphaFlags,ownership:'copy'|'take'='copy'){
+  validatePixels(p);this.w=p.width;this.h=p.height;
+  this.pixels=ownership==='take'?p:{width:p.width,height:p.height,data:p.data.slice()};
+  this.flags=forced?{...forced}:nativeSoftwareAlphaFlags(this.pixels);this.forced=forced?{...forced}:undefined;
  }
- get width(){return this.pixels.width;}
- get height(){return this.pixels.height;}
+ get width(){return this.w;}
+ get height(){return this.h;}
  get cacheState(){return {dirty:this.dirty,nativeFormat:this.format??null,alpha:!!this.alphaRuns,additive:!!this.additiveRuns};}
+ get lifecycleState(){return {...this.cacheState,hasBits:!!this.pixels,purgeRequested:this.purgeRequested,bytes:this.cacheBytes};}
+ get cacheBytes(){return (this.pixels?.data.byteLength??0)+(this.native?.byteLength??0)+(this.alphaRuns?.byteLength??0)+(this.additiveRuns?.byteLength??0);}
  get storedFlags():NativeSoftwareAlphaFlags{return {...(this.forced??this.flags)};}
  /** Actual native forced mode retains dirty state during CommitBits. */
  commit():NativeSoftwareAlphaFlags{
   if(this.forced)return {...this.forced};
-  if(this.dirty){this.flags=nativeSoftwareAlphaFlags(this.pixels);this.dirty=false;}
+  if(this.dirty){this.flags=this.pixels?nativeSoftwareAlphaFlags(this.pixels):{hasTrans:true,hasAlpha:false};this.dirty=false;}
   return {...this.flags};
  }
  replacePixels(p:Pixels){
-  validatePixels(p);this.pixels={width:p.width,height:p.height,data:p.data.slice()};
+  validatePixels(p);this.w=p.width;this.h=p.height;this.pixels={width:p.width,height:p.height,data:p.data.slice()};
   this.dirty=true;this.deleteSoftwareBuffers();
  }
- deleteNativeData(){this.native=undefined;this.format=undefined;this.additiveRuns=undefined;}
+ /** Scoped raw MemoryImage software PurgeBits. The native alpha cache
+  * is lossy; deliberately never called by budget-based cache eviction.
+  * Indexed palettes, D3D recovery and hardware surfaces are separate. */
+ purgeBits(f:NativeSurfaceFormat){
+  checkFormat(f);
+  if(this.native&&this.format!==f)throw Error('Native format changed: deleteNativeData required');
+  this.purgeRequested=true;
+  if(this.pixels){this.ensureNative(f);this.pixels=undefined;}
+ }
+ reinit(f:NativeSurfaceFormat){if(this.purgeRequested)this.purgeBits(f);}
+ private ensureBits():Pixels{
+  if(!this.pixels){
+   const data=new Uint8ClampedArray(this.w*this.h*4);
+   if(this.native){
+    const f=F[this.format!];
+    for(let i=0;i<this.native.length;i++){
+     const q=this.native[i],a=q>>>24,k=i*4;
+     for(let c=0;c<3;c++){
+      const m=f.masks[c];
+      data[k+c]=((((Math.trunc(u((q&m)<<8)/(a+1))&m)<<8)>>>0)>>>(f.shifts[c]+f.bits[c]));
+     }
+     data[k+3]=a;
+    }
+   }
+   // GetBits recovery does NOT call BitsChanged. Existing native/run
+   // buffers remain current in the original lifecycle until deleted.
+   this.pixels={width:this.w,height:this.h,data};
+  }
+  return this.pixels;
+ }
+ /** Copy for diagnostics; may restore the internal raw bits. */
+ getPixels():Pixels{const p=this.ensureBits();return {width:p.width,height:p.height,data:p.data.slice()};}
+ deleteNativeData(){this.ensureBits();this.native=undefined;this.format=undefined;this.additiveRuns=undefined;}
  deleteSoftwareBuffers(){this.deleteNativeData();this.alphaRuns=undefined;}
- rawWord(i:number){this.checkIndex(i);const d=this.pixels.data,k=i*4;return u((d[k+3]<<24)|(d[k]<<16)|(d[k+1]<<8)|d[k+2]);}
+ rawWord(i:number){this.checkIndex(i);const d=this.ensureBits().data,k=i*4;return u((d[k+3]<<24)|(d[k]<<16)|(d[k+1]<<8)|d[k+2]);}
  private checkIndex(i:number){if(!Number.isSafeInteger(i)||i<0||i>=this.width*this.height)throw Error('Native blit source index outside image');}
  private ensureNative(f:NativeSurfaceFormat){
   checkFormat(f);
   if(this.native&&this.format!==f)throw Error('Native format changed: deleteNativeData required');
-  if(!this.native){this.commit();this.native=nativeSurfaceAlphaWords(this.pixels,f);this.format=f;}
+  if(!this.native){this.commit();this.native=nativeSurfaceAlphaWords(this.ensureBits(),f);this.format=f;}
   return this.native;
  }
- private ensureAlpha(){this.commit();return this.alphaRuns??=nativeSoftwareRLAlpha(this.pixels);}
+ private ensureAlpha(){
+  this.commit();
+  if(!this.alphaRuns){
+   if(!this.native)this.alphaRuns=nativeSoftwareRLAlpha(this.ensureBits());
+   else{
+    const words=this.native,out=new Uint8Array(words.length);
+    for(let y=0;y<this.h;y++){let last=-1,n=0;
+     for(let x=this.w-1;x>=0;x--){
+      const i=y*this.w+x,a=words[i]>>>24,c=a===0?0:a===255?1:2;
+      n=c===last?Math.min(n+1,255):1;last=c;out[i]=n;
+     }
+    }
+    this.alphaRuns=out;
+   }
+  }
+  return this.alphaRuns;
+ }
  private ensureAdd(f:NativeSurfaceFormat){return this.additiveRuns??=nativeSurfaceRLAdditive(this.ensureNative(f),this.width,this.height);}
- // Public diagnostics return copies; the actual blit callback reads
- // cached buffers without exposing mutable arrays.
  nativeWords(f:NativeSurfaceFormat){return this.ensureNative(f).slice();}
  rlAlpha(){return this.ensureAlpha().slice();}
  rlAdditive(f:NativeSurfaceFormat){this.ensureNative(f);return this.ensureAdd(f).slice();}
- /** @internal Read a validated in-bounds word from the cached view. */
  nativeWord(f:NativeSurfaceFormat,i:number){this.checkIndex(i);return this.ensureNative(f)[i];}
- /** @internal The per-pixel kernels are equivalent to the native
-  * run loop when alpha classes and caches are current. */
  prepare(f:NativeSurfaceFormat,route:NativeSurfaceCpuRoute){
   this.commit();
   if(route==='volatile'||route==='no-lock')return;
   this.ensureNative(f);
   if(route==='alpha')this.ensureAlpha();
   if(route==='additive')this.ensureAdd(f);
+ }
+ /** Internal prepared source region. Never returns a writable cache
+  * view. Call only with a validated clipped blit request. */
+ blitPrepared(dst:NativePackedSurface,src:Rect,dest:Rect,route:NativeSurfaceCpuRoute,c:Color,mirror:boolean,hasTrans:boolean){
+  checkFormat(dst.format);
+  if(![dst.width,dst.height,dst.pitch].every(v=>Number.isSafeInteger(v)&&v>=0)||dst.pitch<dst.width||
+   dst.pitch*dst.height>MAX||dst.data.length!==dst.pitch*dst.height||
+   !(dst.format==='xrgb8888'?dst.data instanceof Uint32Array:dst.data instanceof Uint16Array)||
+   !contains(src,this.w,this.h)||!contains(dest,dst.width,dst.height)||src.mWidth!==dest.mWidth||src.mHeight!==dest.mHeight||
+   !['alpha','additive','fast-no-alpha','volatile'].includes(route)||
+   ![c.mRed,c.mGreen,c.mBlue,c.mAlpha].every(v=>Number.isInteger(v)&&v>=0&&v<=255))
+   throw Error('Invalid prepared native blit');
+  this.prepare(dst.format,route);
+  const out=dst.data,fmt=dst.format,f=F[fmt],t=tint(c),w=this.w,sw=src.mWidth;
+  const words=route==='volatile'?undefined:this.ensureNative(fmt);
+  const raw=route==='volatile'?this.ensureBits().data:undefined;
+  const runs=route==='alpha'?this.alphaRuns:route==='additive'?this.additiveRuns:undefined;
+  for(let y=0;y<src.mHeight;y++){
+   let si=(src.mY+y)*w+src.mX,di=(dest.mY+y)*dst.pitch+dest.mX+(mirror?sw-1:0),left=sw;
+   const step=mirror?-1:1;
+   if(route==='fast-no-alpha'&&!hasTrans&&!mirror){
+    out.set(words!.subarray(si,si+sw),di);continue;
+   }
+   while(left>0){
+    if(route==='volatile'){
+     const k=si*4,a=u((raw![k+3]<<24)|(raw![k]<<16)|(raw![k+1]<<8)|raw![k+2]);
+     out[di]=volatileWord(a,out[di],fmt);
+    }else{
+     const a=words![si];
+     if(route==='alpha'&&!(a>>>24)||route==='additive'&&!(a&0xffffff)){
+      const n=Math.min(left,runs![si]);si+=n;di+=n*step;left-=n;continue;
+     }
+     if(route==='alpha'&&t.white&&(a>>>24)===255&&!mirror){
+      const n=Math.min(left,runs![si]);
+      out.set(words!.subarray(si,si+n),di);si+=n;di+=n;left-=n;continue;
+     }
+     if(route==='alpha')out[di]=alphaWord(a,out[di],f,t);
+     else if(route==='additive')out[di]=additiveWord(a,out[di],f,t);
+     else if(!hasTrans||a>>>24)out[di]=a;
+    }
+    si++;di+=step;left--;
+   }
+  }
+ }
+ /** Execute a source-coordinate plan from this local packed cache. */
+ stretchPrepared(dst:NativePackedSurface,plan:NativeSurfaceStretchPlan,originX:number,originY:number,c:Color,mode:0|1,mirror:boolean){
+  nativeSurfaceStretchPrepared(dst,plan,this.ensureNative(dst.format),this.w,this.h,originX,originY,c,mode,mirror);
  }
 }
 export type NativeSurfaceCpuRoute='volatile'|'alpha'|'fast-no-alpha'|'additive'|'no-lock';
@@ -145,26 +240,32 @@ function volatileWord(src:number,dst:number,fmt:NativeSurfaceFormat){
   ((src&0xf800)<<10)+((src>>>9)&0x7c00)+((src>>>3)&31);
  return unpack((d+(mul(s-d,src>>>27)>>>5))&m);
 }
-function alphaWord(src:number,dst:number,fmt:NativeSurfaceFormat,c:Color){
- const f=F[fmt],a=src>>>24;
+type Format=typeof F[NativeSurfaceFormat];
+function tint(c:Color){
+ const rgb=[T(c.mRed*c.mAlpha/255),T(c.mGreen*c.mAlpha/255),T(c.mBlue*c.mAlpha/255)];
+ return {white:white(c),rgb,gray:rgb[0]===rgb[1]&&rgb[1]===rgb[2],alpha:c.mAlpha};
+}
+type Tint=ReturnType<typeof tint>;
+function alphaWord(src:number,dst:number,f:Format,t:Tint){
+ const a=src>>>24;
  if(a===0)return dst;
- if(white(c)){
+ if(t.white){
   if(a===255)return src;
   if(f.packed){const d=(mul(pack(dst,f.packed),(256-a)>>>3)>>>5)&f.packed;return u(src+unpack(d));}
   return u(src+((mul(dst&0xff00ff,256-a)>>>8)&0xff00ff)+((mul(dst&0xff00,256-a)>>>8)&0xff00));
  }
- const t=[c.mRed,c.mGreen,c.mBlue].map(v=>T(v*c.mAlpha/255)),opaque=a===255&&c.mAlpha===255,oma=opaque?0:256-T(a*c.mAlpha/255);
- if(t[0]===t[1]&&t[1]===t[2]){
-  if(f.packed){const m=f.packed;return unpack((u(mul(pack(dst,m),oma>>>3)+mul(pack(src&65535,m),t[0]>>>3))>>>5)&m);}
-  let v=0;for(const m of [0xff00ff,0xff00])v|=(u(mul(dst&m,oma)+mul(src&m,t[0]))>>>8)&m;return u(v);
+ const rgb=t.rgb,oma=a===255&&t.alpha===255?0:256-T(a*t.alpha/255);
+ if(t.gray){
+  if(f.packed){const m=f.packed;return unpack((u(mul(pack(dst,m),oma>>>3)+mul(pack(src&65535,m),rgb[0]>>>3))>>>5)&m);}
+  return u(((u(mul(dst&0xff00ff,oma)+mul(src&0xff00ff,rgb[0]))>>>8)&0xff00ff)|
+   ((u(mul(dst&0xff00,oma)+mul(src&0xff00,rgb[0]))>>>8)&0xff00));
  }
- let out=0;for(let i=0;i<3;i++){const m=f.masks[i];out|=(u(mul(dst&m,oma)+mul(src&m,t[i]))>>>8)&m;}return u(out);
+ let out=0;for(let i=0;i<3;i++){const m=f.masks[i];out|=(u(mul(dst&m,oma)+mul(src&m,rgb[i]))>>>8)&m;}return u(out);
 }
-function additiveWord(src:number,dst:number,fmt:NativeSurfaceFormat,c:Color){
+function additiveWord(src:number,dst:number,f:Format,t:Tint){
  if(!(src&0xffffff))return dst;
- const f=F[fmt],t=[c.mRed,c.mGreen,c.mBlue].map(v=>T(v*c.mAlpha/255)),w=white(c);
  let out=0;for(let i=0;i<3;i++){const m=f.masks[i],shift=f.shifts[i],s=(src&m)>>>shift,d=(dst&m)>>>shift;
-  out|=Math.min((1<<f.bits[i])-1,d+(w?s:(s*t[i])>>>8))<<shift;
+  out|=Math.min((1<<f.bits[i])-1,d+(t.white?s:(s*t.rgb[i])>>>8))<<shift;
  }return u(out);
 }
 /** CPU locked-surface integer blit. Source cache is immutable between
@@ -185,17 +286,6 @@ export function nativeSurfaceBlt(source:NativeSurfaceBltSource,dst:NativePackedS
  const flags=mode===0?source.commit():undefined;
  if(noLock)return 'no-lock';
  const route:NativeSurfaceCpuRoute=mode===1?'additive':mirror?'alpha':volatile&&white(color)?'volatile':flags!.hasAlpha||!white(color)?'alpha':'fast-no-alpha';
- source.prepare(dst.format,route);
- const {src,dest}=r;
- for(let yy=0;yy<src.mHeight;yy++)for(let xx=0;xx<src.mWidth;xx++){
-  const si=(src.mY+yy)*source.width+src.mX+xx,di=(dest.mY+yy)*dst.pitch+dest.mX+(mirror?dest.mWidth-1-xx:xx),d=dst.data[di];
-  let v:number;
-  if(route==='volatile')v=volatileWord(source.rawWord(si),d,dst.format);
-  else{
-   const a=source.nativeWord(dst.format,si);
-   v=route==='alpha'?alphaWord(a,d,dst.format,color):route==='additive'?additiveWord(a,d,dst.format,color):flags!.hasTrans&&!(a>>>24)?d:a;
-  }
-  dst.data[di]=v;
- }
+ source.blitPrepared(dst,r.src,r.dest,route,color,mirror,flags?.hasTrans??false);
  return route;
 }

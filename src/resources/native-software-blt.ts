@@ -16,7 +16,7 @@ function rectValid(r:Rect){
 }
 export function nativeSoftwareAlphaFlags(p:Pixels):NativeSoftwareAlphaFlags{
  valid(p);let hasTrans=false,hasAlpha=false;
- for(let i=3;i<p.data.length;i+=4){const a=p.data[i];if(a===0)hasTrans=true;else if(a!==255)hasAlpha=true;}
+ for(let i=3;i<p.data.length;i+=4){const a=p.data[i];if(a===0)hasTrans=true;else if(a!==255)hasAlpha=true;if(hasTrans&&hasAlpha)break;}
  return {hasTrans,hasAlpha};
 }
 /** The native cached scanline stores a remaining-run length at every
